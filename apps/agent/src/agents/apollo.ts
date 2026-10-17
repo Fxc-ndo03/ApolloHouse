@@ -3254,40 +3254,8 @@ export class Apollo extends Agent<Env, ApolloState> {
 
 export { PcBridge };
 
-export async function authorizeApolloConnection(
-  request: Request,
-  environment: Env,
-): Promise<Response | undefined> {
-  const requestUrl = new URL(request.url);
-  const connectionRole = await resolveApolloConnectionRole(requestUrl, environment, request);
-  if (connectionRole !== null) {
-    return undefined;
-  }
-  // Un nodo enrolado no lleva `?token=`: lleva su credencial individual en
-  // `Authorization: Bearer`. El borde sólo comprueba que la forma sea válida;
-  // la verificación real (¿es válida? ¿es de ESTA instancia?) no puede hacerse
-  // acá porque el destino DO aún no está resuelto en este punto.
-  const credential = readBearerCredentialFromRequest(request);
-  if (credential !== null && isDeviceCredentialShaped(credential)) {
-    return undefined;
-  }
-  // FASE 2.2: sesión de cuenta — el token SÓLO entra a instancias
-  // `acct-<accountId>` y la cuenta la decide la sesión, no el cliente. La
-  // verificación sí puede hacerse acá porque el AccountRegistry es global.
-  if (credential !== null) {
-    const expectedAccountId = accountIdFromPathSegment(
-      requestUrl.pathname.split('/').pop() ?? '',
-    );
-    if (expectedAccountId === null) {
-      return new Response('Unauthorized', { status: 401 });
-    }
-    const registry = environment.AccountRegistry.getByName('registry');
-    const isValid = await registry.verifySessionAccount({
-      token: credential,
-      atMilliseconds: Date.now(),
-      expectedAccountId,
-    });
-    return isValid ? undefined : new Response('Unauthorized', { status: 401 });
-  }
-  return new Response('Unauthorized', { status: 401 });
-}
+// Ruta del puente de PC (binding `PcBridge` -> `pc-bridge` en kebab-case).
+// A diferencia de `acct-<accountId>`, el segmento de instancia es un
+// `deviceId`, no una cuenta: la cuenta se resuelve de la sesion de cuenta en
+// `onConnect` y el vinculo dispositivo<->cuenta se verifica en el `hello`.
+export { authorizeApolloConnection, PC_BRIDGE_ROUTE_PREFIX } from '@/auth/connection-authorization';

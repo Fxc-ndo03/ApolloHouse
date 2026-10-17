@@ -1,4 +1,4 @@
-import { requireAccountId, requireDeviceId } from '@/accounts/identity';
+import { isValidAccountId, requireAccountId, requireDeviceId } from '@/accounts/identity';
 import { isDeviceCredentialToken } from '@/accounts/session';
 
 export type DesktopDeviceBinding = {
@@ -20,6 +20,31 @@ export type DesktopHelloIdentity =
       readonly status: 'rejected';
       readonly reason: 'device_revoked' | 'device_of_other_account' | 'device_id_invalid';
     };
+
+export type DesktopSessionIdentity =
+  | { readonly status: 'legacy' }
+  | { readonly status: 'account'; readonly accountId: string }
+  | {
+      readonly status: 'rejected';
+      readonly reason: 'credential_invalid' | 'session_invalid';
+    };
+
+/** A present but invalid bearer must never downgrade to legacy bridge access. */
+export function resolveDesktopSessionIdentity(input: {
+  readonly bearer: string | null;
+  readonly resolvedAccount: string | null;
+}): DesktopSessionIdentity {
+  if (input.bearer === null) {
+    return { status: 'legacy' };
+  }
+  if (!isSessionShapedBearer(input.bearer)) {
+    return { status: 'rejected', reason: 'credential_invalid' };
+  }
+  if (input.resolvedAccount === null || !isValidAccountId(input.resolvedAccount)) {
+    return { status: 'rejected', reason: 'session_invalid' };
+  }
+  return { status: 'account', accountId: input.resolvedAccount };
+}
 
 /**
  * Autorización del `hello` de una PC contra el PcBridge.

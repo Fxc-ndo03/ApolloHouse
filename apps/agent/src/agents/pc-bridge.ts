@@ -10,6 +10,7 @@ import { buildDesktopRegistrationFromHello } from '@/devices/desktop';
 import {
   authorizeDesktopHello,
   isSessionShapedBearer,
+  resolveDesktopSessionIdentity,
   type DesktopDeviceBinding,
 } from '@/devices/desktop-authorization';
 import {
@@ -61,10 +62,17 @@ export class PcBridge extends Agent<Env, PcBridgeState> {
     // credencial del DISPOSITIVO sigue siendo el plano de capacidades; el
     // binding deviceId↔cuenta se verifica en el hello, no acá.
     const bearer = readBearerCredentialFromRequest(ctx.request);
-    this.#sessionAccount =
+    const resolvedAccount =
       bearer !== null && isSessionShapedBearer(bearer)
         ? await this.#resolveSessionAccount(bearer)
         : null;
+    const identity = resolveDesktopSessionIdentity({ bearer, resolvedAccount });
+    if (identity.status === 'rejected') {
+      this.#connection = null;
+      connection.close(1008, identity.reason);
+      return;
+    }
+    this.#sessionAccount = identity.status === 'account' ? identity.accountId : null;
     this.#authProof = buildAuthenticatedDeviceProof('device');
     this.setState({ ...this.state, connected: true });
   }
