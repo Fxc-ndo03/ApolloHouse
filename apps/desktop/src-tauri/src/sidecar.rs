@@ -347,7 +347,7 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" | ForEach-Object {
                                             let turn_owned = msg.get("turn_id").and_then(|v| v.as_str()).map(|s| s.to_string());
                                             let generation_for_text = msg.get("generation").and_then(|v| v.as_i64());
                                             tokio::spawn(async move {
-                                                match cc.send_text(&text_owned, None, turn_owned, generation_for_text).await {
+                                                match cc.send_text(&text_owned, None, turn_owned, generation_for_text, None).await {
                                                     Ok(request_id) => {
                                                         eprintln!("[tts-debug] dispatch=text_input request_id={}", request_id);
                                                         eprintln!("[tts-debug] transport=cloudcore request_id={}", request_id);

@@ -10,6 +10,8 @@
 export type TurnErrorCategory =
   | 'quota_per_minute'
   | 'quota_exhausted'
+  | 'turn_in_progress'
+  | 'turn_already_processed'
   | 'provider_allocation'
   | 'provider_unavailable'
   | 'not_authenticated'
@@ -31,6 +33,8 @@ const CATEGORY_BY_CODE: Readonly<Record<string, TurnErrorCategory>> = {
   quota_exceeded: 'quota_exhausted',
   rate_limited: 'quota_per_minute',
   requests_per_minute: 'quota_per_minute',
+  turn_in_progress: 'turn_in_progress',
+  turn_already_processed: 'turn_already_processed',
   unauthorized: 'not_authenticated',
   not_authenticated: 'not_authenticated',
   forbidden: 'not_authorized',
@@ -86,7 +90,10 @@ export function resolveTurnErrorCategory(code: string, message: string): TurnErr
   return 'unknown';
 }
 
-export function describeTurnError(code: string, message: string): TurnError {
+export function describeTurnError(code: string, message: string, retryAfterMs?: unknown): TurnError {
+  const wait = typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+    ? `Volvé a intentar en ${Math.ceil(retryAfterMs / 1000)} segundos.`
+    : 'El servidor no indicó cuánto falta. Esperá antes de volver a intentar.';
   // FASE 3.19: `rate_limited` ya no es una cuota de producto. El Worker lo
   // emite cuando la barrera antiinundacion frena trafico automatizado. Decir
   // "se alcanzó tu cuota" ahi seria falso: la cuenta no tiene tope de turnos.
@@ -95,17 +102,31 @@ export function describeTurnError(code: string, message: string): TurnError {
       category: 'quota_per_minute',
       title: 'Esperá un momento',
       detail:
-        'Demasiadas peticiones seguidas. Esperá un segundo y seguí; no se te terminó la cuota.',
+        `Demasiadas peticiones seguidas. ${wait}`,
       isConnectionFailure: false,
     };
   }
   const category = resolveTurnErrorCategory(code, message);
   switch (category) {
+    case 'turn_in_progress':
+      return {
+        category,
+        title: 'Turno en curso',
+        detail: 'Ese turno todavía se está procesando. Esperá su respuesta; no se repite la inferencia.',
+        isConnectionFailure: false,
+      };
+    case 'turn_already_processed':
+      return {
+        category,
+        title: 'Turno ya procesado',
+        detail: 'Ese turno ya fue admitido y no se repite la inferencia. Enviá un mensaje nuevo si necesitás otra respuesta.',
+        isConnectionFailure: false,
+      };
     case 'quota_per_minute':
       return {
         category,
         title: 'Esperá un momento',
-        detail: 'Se alcanzó el máximo de turnos por minuto de este entorno. Esperá a que se libere el intervalo de 60 segundos y volvé a intentar.',
+        detail: `Se alcanzó el máximo de turnos por minuto de este entorno. ${wait}`,
         isConnectionFailure: false,
       };
     case 'quota_exhausted':

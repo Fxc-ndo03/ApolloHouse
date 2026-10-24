@@ -127,6 +127,24 @@ class ConversationTest {
     }
 
     @Test
+    fun elErrorDeCuotaTraeElPlazoRealDeReintento() {
+        val inbound = ConversationInbound.parse(
+            """{"type":"error","code":"quota_exceeded","message":"Límite de uso alcanzado (requestsPerMinute)","retry_after_ms":2500}"""
+        )
+        assertNotNull(inbound)
+        assertEquals(2_500L, inbound!!.retryAfterMs)
+    }
+
+    @Test
+    fun unErrorSinPlazoQuedaSinPlazo() {
+        val inbound = ConversationInbound.parse(
+            """{"type":"error","code":"turn_failed","message":"Error desconocido"}"""
+        )
+        assertNotNull(inbound)
+        assertNull(inbound!!.retryAfterMs)
+    }
+
+    @Test
     fun seLeeUnCaptionComoRespuestaDeApollo() {
         val inbound = ConversationInbound.parse("""{"type":"caption","text":"Son las 10","turnId":"t1"}""")
         assertNotNull(inbound)

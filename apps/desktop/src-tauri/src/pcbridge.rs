@@ -26,6 +26,7 @@ pub struct PcBridgeManager {
     lifecycle: Arc<tokio::sync::Mutex<()>>,
     running: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
+    authorization_rejected: Arc<AtomicBool>,
 }
 
 impl PcBridgeManager {
@@ -35,6 +36,7 @@ impl PcBridgeManager {
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             running: Arc::new(AtomicBool::new(false)),
             connected: Arc::new(AtomicBool::new(false)),
+            authorization_rejected: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -49,15 +51,16 @@ impl PcBridgeManager {
         // El arranque nativo y la UI pueden coincidir durante la transición de
         // sesión. Serializar el ciclo de vida evita abrir dos WebSockets.
         let _lifecycle = self.lifecycle.lock().await;
-        if self.is_running() {
+        if !should_start_bridge(self.is_running(), self.is_authorization_rejected()) {
             return;
         }
         self.stop_current();
         self.running.store(true, Ordering::SeqCst);
         let running = self.running.clone();
         let connected = self.connected.clone();
+        let authorization_rejected = self.authorization_rejected.clone();
         let task_handle = tauri::async_runtime::spawn(async move {
-            run_reconnect_loop(worker_url, device_secret, session_token, device_id, running, connected)
+            run_reconnect_loop(worker_url, device_secret, session_token, device_id, running, connected, authorization_rejected)
                 .await;
         });
         *self.task.lock().unwrap() = Some(task_handle);
@@ -71,6 +74,7 @@ impl PcBridgeManager {
     fn stop_current(&self) {
         self.running.store(false, Ordering::SeqCst);
         self.connected.store(false, Ordering::SeqCst);
+        self.authorization_rejected.store(false, Ordering::SeqCst);
         if let Some(task_handle) = self.task.lock().unwrap().take() {
             task_handle.abort();
         }
@@ -83,12 +87,34 @@ impl PcBridgeManager {
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }
+
+    pub fn is_authorization_rejected(&self) -> bool {
+        self.authorization_rejected.load(Ordering::SeqCst)
+    }
 }
 
 impl Default for PcBridgeManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Una sola transicion de arranque por vez: si el loop ya esta vivo o quedo
+/// detenido por un rechazo de autorizacion, no se abre otro cliente.
+fn should_start_bridge(running: bool, authorization_rejected: bool) -> bool {
+    !running && !authorization_rejected
+}
+
+/// El rechazo termina el loop y deja un estado visible inequivoco: nunca
+/// `connected = true` junto a `authorization_rejected = true`.
+fn record_authorization_rejection(
+    running: &AtomicBool,
+    connected: &AtomicBool,
+    authorization_rejected: &AtomicBool,
+) {
+    connected.store(false, Ordering::SeqCst);
+    authorization_rejected.store(true, Ordering::SeqCst);
+    running.store(false, Ordering::SeqCst);
 }
 
 /// wss://host/agents/apollo/default -> wss://host/agents/pc-bridge/pc-bridge
@@ -145,7 +171,9 @@ fn mark_connected_after_server_frame(frame: &serde_json::Value, connected: &Atom
     let Some(frame_type) = frame.get("type").and_then(serde_json::Value::as_str) else {
         return false;
     };
-    if frame_type.is_empty() {
+    // El ping se inicia después de authorizeDesktopHello. Los eventos internos
+    // del SDK, errores o mensajes desconocidos no demuestran autorización.
+    if frame_type != "ping" || !frame.get("ts").is_some_and(serde_json::Value::is_number) {
         return false;
     }
     !connected.swap(true, Ordering::SeqCst)
@@ -158,6 +186,7 @@ async fn run_reconnect_loop(
     device_id: Option<String>,
     running: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
+    authorization_rejected: Arc<AtomicBool>,
 ) {
     let mut backoff_seconds = 1u64;
     while running.load(Ordering::SeqCst) {
@@ -172,12 +201,14 @@ async fn run_reconnect_loop(
                     // ruta y valida el binding del dispositivo dentro del DO.
                     // Un rechazo puede indicar sesión inválida, PC no enrolada
                     // o una versión remota incompatible. No registrar secretos.
-                    connected.store(false, Ordering::SeqCst);
-                    running.store(false, Ordering::SeqCst);
-                    eprintln!(
+                    record_authorization_rejection(
+                        &running,
+                        &connected,
+                        &authorization_rejected,
+                    );                    eprintln!(
                         "[apollo] pcbridge: NO DISPONIBLE (rechazo de autorización). \
-                         Iniciá sesión nuevamente y confirmá que esta PC esté enrolada \
-                         en staging. No se reintentará hasta corregir la autorización."
+                         Verificá el vínculo de esta PC y la sesión en el entorno configurado. \
+                         No se reintentará hasta corregir la autorización."
                     );
                     log::warn!("pcbridge: detenido por rechazo de autorizacion: {error}");
                     return;
@@ -527,6 +558,26 @@ mod tests {
         assert_eq!(volume_virtual_key("volume_up"), Some(0xAF));
         assert_eq!(volume_virtual_key("volume_down"), Some(0xAE));
         assert_eq!(volume_virtual_key("unknown"), None);
+    }
+
+    #[test]
+    fn una_reconexion_no_abre_un_segundo_cliente_mientras_el_primero_vive() {
+        assert!(!should_start_bridge(true, false));
+        assert!(!should_start_bridge(false, true));
+        assert!(should_start_bridge(false, false));
+    }
+
+    #[test]
+    fn un_rechazo_de_autorizacion_deja_el_estado_visible_en_no_autorizado() {
+        let running = AtomicBool::new(true);
+        let connected = AtomicBool::new(true);
+        let authorization_rejected = AtomicBool::new(false);
+
+        record_authorization_rejection(&running, &connected, &authorization_rejected);
+
+        assert!(!running.load(Ordering::SeqCst));
+        assert!(!connected.load(Ordering::SeqCst));
+        assert!(authorization_rejected.load(Ordering::SeqCst));
     }
 
 }

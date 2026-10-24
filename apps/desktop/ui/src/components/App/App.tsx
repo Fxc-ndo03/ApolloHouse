@@ -15,6 +15,10 @@ import '@/components/voice/Voice.css';
 import './App.css';
 import { AuthGate } from '@/auth/AuthGate';
 import { normalizeUpdateStatus } from '@/components/Settings/updateState';
+import {
+  describePcBridgeStatus,
+  type PcBridgeStatus,
+} from '@/components/Settings/pcBridgeStatus';
 
 const NAV_ITEMS: { id: ActiveSection; label: string; icon: 'home' | 'chat' | 'gear' }[] = [
   { id: 'dashboard', label: 'Inicio', icon: 'home' },
@@ -138,6 +142,7 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
     setMicMuted,
     setTtsMuted,
     getSidecarStatus,
+    pcbridgeStatus,
   } = useTauriCommands();
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
@@ -198,6 +203,28 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
     })();
   }, [getSidecarStatus, setSidecarRunning, setConnectionStatus]);
 
+  // El estado del PC Bridge es independiente del chat: un rechazo de
+  // autorización debe verse aunque CloudCore siga online.
+  const [pcBridge, setPcBridge] = useState<PcBridgeStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const next = await pcbridgeStatus();
+        if (active) setPcBridge(next);
+      } catch {
+        if (active) setPcBridge(null);
+      }
+    };
+    void refresh();
+    const interval = setInterval(() => void refresh(), 3_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [pcbridgeStatus]);
+  const pcBridgeView = describePcBridgeStatus(pcBridge);
+
   // El sidecar arrancado NO es una conexion de conversacion: solo abre el
   // microfono. "Online" significa que Cloudcore (el transporte del chat) esta
   // conectado de verdad.
@@ -213,7 +240,7 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
         ? '#ff6a4a'
         : '#6b6963';
 
-  const statusLabel = !isConnected && connectionStatus.status !== 'connecting' && connectionStatus.status !== 'error'
+  const baseStatusLabel = !isConnected && connectionStatus.status !== 'connecting' && connectionStatus.status !== 'error'
     ? 'Offline'
     : connectionStatus.status === 'connecting'
       ? 'Conectando'
@@ -222,6 +249,11 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
         : orbState.state === 'idle'
           ? 'Online'
           : orbState.state;
+  // Un rechazo del companion no puede quedar oculto detrás de "Online": ese
+  // "Online" describe el chat, no la autorización de esta PC.
+  const statusLabel = pcBridge?.authorization_rejected
+    ? `${baseStatusLabel} · PC no autorizado`
+    : baseStatusLabel;
 
   return (
     <div className="app-root">
@@ -249,7 +281,7 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
           </div>
           <div
             className="app-side-foot"
-            title={`Apollo ${statusLabel}${sidecarRunning ? ' · Sidecar activo' : ''}`}
+            title={`Apollo ${statusLabel}${sidecarRunning ? ' · Sidecar activo' : ''} · PC Bridge: ${pcBridgeView.label}`}
           >
             <span
               className="app-side-dot"

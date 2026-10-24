@@ -286,7 +286,7 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
       const rawCode = typeof event.payload?.code === 'string' ? event.payload.code : 'unknown';
       const rawMessage =
         typeof event.payload?.message === 'string' ? event.payload.message : '';
-      const described = describeTurnError(rawCode, rawMessage);
+      const described = describeTurnError(rawCode, rawMessage, event.payload?.retry_after_ms);
       resetTurnState();
       setOrbState({ state: 'error', caption: described.title });
       addMessage({
@@ -327,8 +327,7 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
   unlisteners.push(
     await listen('sidecar-exited', () => {
       setSidecarRunning(false);
-      setConnectionStatus({ status: 'disconnected' });
-      resetTurnState();
+      // La captura/reproducción local puede caer mientras el chat sigue vivo.
     }),
   );
 
@@ -380,15 +379,14 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
 
   const startSidecar = useCallback(async () => {
     try {
-      await invoke('start_sidecar');
+      await invokeStrict('start_sidecar');
       setSidecarRunning(true);
-      setConnectionStatus({ status: 'connecting' });
     } catch (e) {
       console.error('Failed to start sidecar:', e);
-      setConnectionStatus({ status: 'error', error: String(e) });
+      setSidecarRunning(false);
     }
     try {
-      await invoke('start_pcbridge');
+      await invokeStrict('start_pcbridge');
     } catch (e) {
       console.error('Failed to start PcBridge companion:', e);
     }
@@ -396,23 +394,22 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
 
   const stopSidecar = useCallback(async () => {
     try {
-      await invoke('stop_sidecar');
+      await invokeStrict('stop_sidecar');
       setSidecarRunning(false);
-      setConnectionStatus({ status: 'disconnected' });
       setOrbState({ state: 'idle' });
     } catch (e) {
       console.error('Failed to stop sidecar:', e);
     }
     try {
-      await invoke('stop_pcbridge');
+      await invokeStrict('stop_pcbridge');
     } catch (e) {
       console.error('Failed to stop PcBridge companion:', e);
     }
   }, [setConnectionStatus, setSidecarRunning, setOrbState]);
 
-  const sendText = useCallback(async (text: string) => {
+  const sendText = useCallback(async (text: string, requestId?: string) => {
     try {
-      await invoke('send_text_to_cloud_core', { text });
+      await invokeStrict('send_text_to_cloud_core', { text, request_id: requestId });
     } catch (e) {
       console.error('cloudcore-send error:', e);
       throw e;
@@ -497,7 +494,7 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
   }, []);
 
   const pcbridgeStatus = useCallback(async () => {
-    return await invoke<{ running: boolean; connected: boolean }>('pcbridge_status');
+    return await invokeStrict<{ running: boolean; connected: boolean; authorization_rejected: boolean }>('pcbridge_status');
   }, []);
 
   const getSidecarStatus = useCallback(async () => {

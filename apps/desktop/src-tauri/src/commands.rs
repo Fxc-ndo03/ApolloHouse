@@ -803,7 +803,13 @@ pub async fn account_login(
 pub async fn account_logout(
     app: AppHandle,
     settings: State<'_, Mutex<AppSettings>>,
+    pcbridge: State<'_, crate::pcbridge::PcBridgeManager>,
+    cloudcore: State<'_, crate::cloudcore::CloudCoreManager>,
 ) -> Result<AccountStatus, String> {
+    // Los sockets conservan su identidad en memoria: cerrarlos antes de
+    // revocar/borrar la sesión impide ejecutar acciones de la cuenta saliente.
+    pcbridge.stop().await;
+    cloudcore.stop().await;
     let stored = account_settings_snapshot(&settings);
     if let Ok(token) = crate::secret_store::read_session_token() {
         if let Some(client) = crate::account::AccountAuthClient::from_worker_url(&stored.worker_url) {
@@ -1023,6 +1029,7 @@ pub async fn pcbridge_status(
     Ok(PcBridgeStatus {
         running: bridge.is_running(),
         connected: bridge.is_connected(),
+        authorization_rejected: bridge.is_authorization_rejected(),
     })
 }
 
@@ -1076,6 +1083,7 @@ pub async fn send_text_to_cloud_core(
     bridge: State<'_, crate::cloudcore::CloudCoreManager>,
     settings: State<'_, std::sync::Mutex<AppSettings>>,
     text: String,
+    request_id: Option<String>,
 ) -> Result<(), String> {
     if !bridge.is_connected() {
         eprintln!("[text-debug] cloudcore-send=error not-connected");
@@ -1088,7 +1096,7 @@ pub async fn send_text_to_cloud_core(
         language: config.tts_language,
         speed: config.tts_speed,
     });
-    let result = bridge.send_text(&text, tts_config, None, None).await;
+    let result = bridge.send_text(&text, tts_config, None, None, request_id).await;
     match &result {
         Ok(request_id) => eprintln!("[text-debug] cloudcore-send=ok request_id={}", request_id),
         Err(e) => eprintln!("[text-debug] cloudcore-send=error {e}"),
@@ -1151,6 +1159,7 @@ pub async fn send_confirm_to_sidecar(
 pub struct PcBridgeStatus {
     pub running: bool,
     pub connected: bool,
+    pub authorization_rejected: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

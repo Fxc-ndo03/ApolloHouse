@@ -43,6 +43,42 @@ describe('describeTurnError', () => {
     expect(described.detail).toContain('No es un problema de tu conexión');
   });
 
+  it('muestra el plazo exacto en segundos cuando el servidor lo manda', () => {
+    const described = describeTurnError(
+      'quota_exceeded',
+      'Límite de uso alcanzado (requestsPerMinute)',
+      2_500,
+    );
+    // 2,5 s se redondean hacia arriba: nunca se promete antes de tiempo.
+    expect(described.detail).toContain('3 segundos');
+  });
+
+  it('no inventa un plazo si el campo no llega', () => {
+    const described = describeTurnError(
+      'quota_exceeded',
+      'Límite de uso alcanzado (requestsPerMinute)',
+    );
+    expect(described.detail).toContain('no indicó cuánto falta');
+    expect(described.detail).not.toMatch(/\d+ segundos/);
+  });
+
+  it('un turno en curso no se presenta como fallo de conexion', () => {
+    const described = describeTurnError('turn_in_progress', 'Ese turno todavía está en curso');
+    expect(described.category).toBe('turn_in_progress');
+    expect(described.isConnectionFailure).toBe(false);
+    expect(described.detail).toContain('no se repite');
+  });
+
+  it('un turno ya procesado no promete la respuesta original', () => {
+    const described = describeTurnError(
+      'turn_already_processed',
+      'Ese turno ya fue admitido; no se repite la inferencia.',
+    );
+    expect(described.category).toBe('turn_already_processed');
+    expect(described.isConnectionFailure).toBe(false);
+    expect(described.detail).toContain('mensaje nuevo');
+  });
+
   it('un fallo de red SI se presenta como error de conexion', () => {
     expect(describeTurnError('network_error', 'sin red').isConnectionFailure).toBe(true);
   });

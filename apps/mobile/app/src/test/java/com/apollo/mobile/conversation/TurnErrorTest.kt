@@ -24,6 +24,49 @@ class TurnErrorTest {
     }
 
     @Test
+    fun muestraElPlazoExactoEnSegundosCuandoElServidorLoManda() {
+        val notice = TurnError.describe(
+            "quota_exceeded",
+            "Límite de uso alcanzado (requestsPerMinute)",
+            2_500L,
+        )
+        assertEquals(TurnErrorNotice.Category.QUOTA_PER_MINUTE, notice.category)
+        // 2,5 s se redondean hacia arriba: nunca se promete antes de tiempo.
+        assertTrue(notice.detail.contains("3 segundos"))
+    }
+
+    @Test
+    fun noInventaUnPlazoSiElCampoNoLlega() {
+        val notice = TurnError.describe(
+            "quota_exceeded",
+            "Límite de uso alcanzado (requestsPerMinute)",
+        )
+        assertTrue(notice.detail.contains("no indicó cuánto falta"))
+        assertFalse(notice.detail.contains("segundos"))
+    }
+
+    @Test
+    fun unaRepeticionEnCursoNoSePresentaComoFalloDeConexion() {
+        val notice = TurnError.describe(
+            "turn_in_progress",
+            "Ese turno todavía está en curso; no se repite la inferencia.",
+        )
+        assertEquals(TurnErrorNotice.Category.TURN_IN_PROGRESS, notice.category)
+        assertFalse(notice.isConnectionFailure)
+    }
+
+    @Test
+    fun unTurnoYaProcesadoSeInformaSinPrometerLaRespuestaOriginal() {
+        val notice = TurnError.describe(
+            "turn_already_processed",
+            "Ese turno ya fue admitido; no se repite la inferencia.",
+        )
+        assertEquals(TurnErrorNotice.Category.TURN_ALREADY_PROCESSED, notice.category)
+        assertFalse(notice.isConnectionFailure)
+        assertTrue(notice.detail.contains("mensaje nuevo"))
+    }
+
+    @Test
     fun unFalloDeRedSiEsErrorDeConexion() {
         assertTrue(TurnError.describe("network_error", "sin red").isConnectionFailure)
     }

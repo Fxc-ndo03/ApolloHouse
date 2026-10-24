@@ -47,6 +47,7 @@ describe('initializeApolloSchema', () => {
       'pending_device_messages',
       'session_prefs',
       'thread_meta',
+      'turn_admissions',
       'usage_events',
     ]);
   });

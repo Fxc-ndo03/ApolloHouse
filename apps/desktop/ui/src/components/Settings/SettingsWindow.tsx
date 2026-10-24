@@ -10,6 +10,7 @@ import {
   shouldOfferInstall,
   type UpdateStatus,
 } from '@/components/Settings/updateState';
+import { describePcBridgeStatus, type PcBridgeStatus } from '@/components/Settings/pcBridgeStatus';
 import { useAppStore } from '@/store';
 import type { Appearance } from '@/store';
 import { applyAppearance } from '@/components/ui/applyAppearance';
@@ -737,6 +738,34 @@ function AudioPage({ draft, patch, onBack }: {
   );
 }
 
+function PcBridgeStatusRow() {
+  const { pcbridgeStatus } = useTauriCommands();
+  const [status, setStatus] = useState<PcBridgeStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const next = await pcbridgeStatus();
+        if (active) setStatus(next);
+      } catch {
+        // No convertir un fallo de lectura en "Conectado": se muestra
+        // "No disponible" hasta que el backend responda.
+        if (active) setStatus(null);
+      }
+    };
+    void refresh();
+    const interval = setInterval(() => void refresh(), 2_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [pcbridgeStatus]);
+
+  const view = describePcBridgeStatus(status);
+  return <Row icon="monitor" title="PC Bridge" sub={`${view.label} — ${view.detail}`} />;
+}
+
 function ConnectionPage({ draft, patch, testing, onTest, onOutput, onBack }: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
@@ -767,6 +796,10 @@ function ConnectionPage({ draft, patch, testing, onTest, onOutput, onBack }: {
       <button type="button" className="apollo-btn ghost" disabled={testing} onClick={onTest}>
         {testing ? 'Probando…' : 'Probar conexión'}
       </button>
+      <Label>Estado del PC Bridge</Label>
+      <Group>
+        <PcBridgeStatusRow />
+      </Group>
       <Label>Core local (LAN)</Label>
       <Group>
         <Row

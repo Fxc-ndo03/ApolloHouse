@@ -130,6 +130,7 @@ export type UsageSqlExecutor = {
 };
 
 export type UsageEventInput = {
+  readonly eventId?: string;
   readonly accountId: string;
   readonly tokens: number;
   readonly requests: number;
@@ -160,7 +161,7 @@ export function recordUsageEvent(
     `INSERT INTO ${USAGE_TABLE_NAME}
        (id, account_id, tokens, requests, voice_seconds, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    crypto.randomUUID(),
+    input.eventId ?? crypto.randomUUID(),
     input.accountId,
     Math.max(0, Math.round(input.tokens)),
     Math.max(0, Math.round(input.requests)),
@@ -205,4 +206,65 @@ export function startOfUtcMonthMilliseconds(atMilliseconds: number): number {
   utcMonthStart.setUTCDate(1);
   utcMonthStart.setUTCHours(0, 0, 0, 0);
   return utcMonthStart.getTime();
+}
+
+export type TurnAdmission =
+  | { readonly status: 'accepted' }
+  | { readonly status: 'duplicate' }
+  | { readonly status: 'rejected'; readonly limit: string; readonly retryAfterMs?: number };
+
+/**
+ * One synchronous admission per authenticated account inside its Apollo DO.
+ * Accepted request IDs survive reconnection/hibernation in the existing usage
+ * ledger. A rejected request does not claim its ID and can be retried later.
+ * No prompt, credentials or response content are retained in this ledger.
+ */
+export function reserveTurnUsage(
+  executor: UsageSqlExecutor,
+  input: { accountId: string; requestId: string; policy: UsagePolicy; now: number },
+): TurnAdmission {
+  const eventId = `turn:${JSON.stringify([input.accountId, input.requestId])}`;
+  if (executor.execute('SELECT id FROM usage_events WHERE id = ? AND account_id = ?',
+    eventId, input.accountId).length > 0) {
+    return { status: 'duplicate' };
+  }
+  // An event expires exactly 60 seconds after admission, not at the next
+  // calendar-minute boundary. Rows for token accounting do not consume turns.
+  const recent = executor.execute(
+    `SELECT requests, created_at FROM usage_events
+     WHERE account_id = ? AND created_at > ? AND created_at <= ? AND requests > 0
+     ORDER BY created_at ASC`,
+    input.accountId, input.now - 60_000, input.now,
+  ) as readonly { requests: number; created_at: number }[];
+  const count = recent.reduce((sum, row) => sum + Number(row.requests), 0);
+  const decision = evaluateUsageQuota(
+    input.policy,
+    listUsageTotalsWithinWindow(executor, input.accountId, startOfUtcDayMilliseconds(input.now), input.now),
+    listUsageTotalsWithinWindow(executor, input.accountId, startOfUtcMonthMilliseconds(input.now), input.now),
+    count,
+  );
+  if (!decision.allowed) {
+    const limit = decision.exceededLimit ?? 'quota';
+    if (limit !== 'requestsPerMinute' || input.policy.requestsPerMinute <= 0) {
+      return { status: 'rejected', limit };
+    }
+    let expiring = count - input.policy.requestsPerMinute + 1;
+    for (const row of recent) {
+      expiring -= Number(row.requests);
+      if (expiring <= 0) {
+        return { status: 'rejected', limit,
+          retryAfterMs: Math.max(1, Number(row.created_at) + 60_000 - input.now) };
+      }
+    }
+    return { status: 'rejected', limit };
+  }
+  recordUsageEvent(executor, { eventId, accountId: input.accountId, tokens: 0,
+    requests: 1, voiceSeconds: 0, atMilliseconds: input.now });
+  return { status: 'accepted' };
+}
+
+export function describeTurnQuotaRejection(admission: Extract<TurnAdmission, { status: 'rejected' }>): string {
+  // El plazo viaja aparte en `retry_after_ms`: cada cliente lo muestra en
+  // segundos y, si el campo falta, no inventa una duracion.
+  return `Límite de uso alcanzado (${admission.limit})`;
 }

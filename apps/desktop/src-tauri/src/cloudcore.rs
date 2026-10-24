@@ -397,8 +397,9 @@ impl CloudCoreManager {
         tts_config: Option<TtsConfig>,
         client_turn: Option<String>,
         generation: Option<i64>,
+        request_id: Option<String>,
     ) -> Result<String, String> {
-        let request_id = format!("turn-{}", uuid::Uuid::new_v4());
+        let request_id = request_id.unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4()));
         let send_start = chrono::Utc::now().timestamp_millis();
         if let Some(turn) = client_turn.clone() {
             eprintln!("[text-debug] turn-link client_turn={} request_id={}", turn, request_id);

@@ -198,6 +198,9 @@ export const serverToDeviceMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('error'),
     code: z.string().min(1),
     message: z.string().min(1),
+    // Plazo real hasta que el turno rechazado pueda reintentarse. Opcional:
+    // si el servidor no lo sabe, el cliente no debe inventar una duracion.
+    retry_after_ms: z.number().int().positive().optional(),
   }),
   z.object({
     type: z.literal('dashboard'),

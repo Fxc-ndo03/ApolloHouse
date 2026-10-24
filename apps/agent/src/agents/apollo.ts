@@ -21,15 +21,14 @@ import {
   accountIdFromPathSegment,
 } from '@/accounts/identity';
 import {
+  describeTurnQuotaRejection,
   recordUsageEvent,
+  resolveUsagePolicyFromEnvironment,
 } from '@/usage/usage';
 import {
-  evaluateUsageQuota,
-  listUsageTotalsWithinWindow,
-  resolveUsagePolicyFromEnvironment,
-  startOfUtcDayMilliseconds,
-  startOfUtcMonthMilliseconds,
-} from '@/usage/usage';
+  runTurnWithAdmission,
+  resolveTurnRequestId,
+} from '@/usage/turn-admission';
 import {
   createAuthorizedConnectionRegistry,
   type AuthorizedConnectionRegistry,
@@ -844,59 +843,6 @@ export class Apollo extends Agent<Env, ApolloState> {
   #isOwnDeviceInstance(deviceId: string): boolean {
     const expectedInstanceId = this.env.Apollo.idFromName(deviceId);
     return expectedInstanceId.equals(this.ctx.id);
-  }
-
-  /**
-   * FASE 2.7 — chequeo + reserva de cuota en UN SOLO bloque síncrono.
-   *
-   * Todas las operaciones son `storage.sql.exec` síncronas: sin `await` entre
-   * el chequeo y la reserva, JavaScript no puede intercalar otro turno entre
-   * ambos (el input gate del DO sólo se abre en awaits). Así dos turnos
-   * simultáneos de la misma cuenta no pueden pasar el chequeo con la misma
-   * cuota — la carrera detectada en staging con la versión async.
-   *
-   * Devuelve `null` si la cuota fue reservada (turno autorizado), o el límite
-   * excedido sin haber reservado nada.
-   */
-  #checkAndReserveTurnQuota(): string | null {
-    const nowMilliseconds = Date.now();
-    const executor = this.#sqlExecutor();
-    const dailyUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      startOfUtcDayMilliseconds(nowMilliseconds),
-      nowMilliseconds,
-    );
-    const monthlyUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      startOfUtcMonthMilliseconds(nowMilliseconds),
-      nowMilliseconds,
-    );
-    const recentUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      nowMilliseconds - 60_000,
-      nowMilliseconds,
-    );
-    const policy = resolveUsagePolicyFromEnvironment(this.env.APOLLO_USAGE_TIER, this.env);
-    const decision = evaluateUsageQuota(
-      policy,
-      dailyUsage,
-      monthlyUsage,
-      recentUsage.requests,
-    );
-    if (!decision.allowed) {
-      return decision.exceededLimit ?? 'quota';
-    }
-    recordUsageEvent(executor, {
-      accountId: this.#accountId,
-      tokens: 0,
-      requests: 1,
-      voiceSeconds: 0,
-      atMilliseconds: nowMilliseconds,
-    });
-    return null;
   }
 
   /** FASE 2.6 — instrumentación de usage (sólo /api/debug/usage con token interno). */
@@ -2990,27 +2936,10 @@ export class Apollo extends Agent<Env, ApolloState> {
     const turnReportedUsage = { totalTokens: 0 };
     // FASE 2.2 - cuota evaluada ANTES de gastar en Gemini: sin chequeo previo,
     // un usuario fuera de cuota seguiría generando coste.
-    const turnQuotaExceededLimit = this.#checkAndReserveTurnQuota();
-    if (turnQuotaExceededLimit !== null) {
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          message: 'apollo_turn_quota_blocked',
-          accountId: this.#accountId,
-          limit: turnQuotaExceededLimit,
-        }),
-      );
-      connection.send(
-        encodeServerToDeviceMessage({
-          type: 'error',
-          code: 'quota_exceeded',
-          message: `Límite de uso alcanzado (${turnQuotaExceededLimit})`,
-        }),
-      );
-      return;
-    }
-    // (La reserva ya se hizo dentro de #checkAndReserveTurnQuota, de forma
-    // atómica con el chequeo — no se vuelve a contar aquí.)
+    // El ID del turno es la clave de idempotencia. Se prefiere `request_id`
+    // (escritorio); Android manda `client_turn_id`; si falta, se genera uno
+    // estable con el mismo formato. El accountId no viene del cliente.
+    const requestId = resolveTurnRequestId(turnPart.requestId, turnPart.clientTurnId);
     const deskToolEffects = createDeskToolEffects({
       sqlExecutor: this.#sqlExecutor(),
       environment: this.env,
@@ -3096,7 +3025,7 @@ export class Apollo extends Agent<Env, ApolloState> {
       },
     });
 
-    try {
+    const runInference = async (): Promise<number> => {
       await executeApolloTurn(
         connection,
         {
@@ -3148,20 +3077,88 @@ export class Apollo extends Agent<Env, ApolloState> {
           },
           pcVisualConnection: [...this.getConnections(PC_VISUAL_CONNECTION_TAG)][0],
         },
-        turnPart,
+        {
+          text: turnPart.text,
+          audioBuffer: turnPart.audioBuffer,
+          confirmOk: turnPart.confirmOk,
+          pendingConfirmation: turnPart.pendingConfirmation,
+          ttsConfig: turnPart.ttsConfig,
+          // El runtime usa snake_case: sin este mapeo los IDs se perdian y
+          // todos los turnos llegaban como 'unknown'/'none'.
+          request_id: requestId,
+          client_turn_id: turnPart.clientTurnId,
+          generation: turnPart.generation,
+        },
       );
-      if (turnReportedUsage.totalTokens > 0) {
-        // FASE 2.4: tokens reales reportados por Gemini; el request ya se
-        // reservó antes del turno (anti-carrera). Sin reporte, no se inventa.
+      return turnReportedUsage.totalTokens;
+    };
+
+    try {
+      const turnResult = await runTurnWithAdmission(
+        this.#sqlExecutor(),
+        {
+          accountId: this.#accountId,
+          requestId,
+          policy: resolveUsagePolicyFromEnvironment(this.env.APOLLO_USAGE_TIER, this.env),
+          now: Date.now(),
+        },
+        runInference,
+      );
+
+      if (turnResult.status === 'rejected') {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            message: 'apollo_turn_quota_blocked',
+            accountId: this.#accountId,
+            limit: turnResult.limit,
+            retryAfterMs: turnResult.retryAfterMs ?? null,
+          }),
+        );
+        connection.send(
+          encodeServerToDeviceMessage({
+            type: 'error',
+            code: 'quota_exceeded',
+            message: describeTurnQuotaRejection(turnResult),
+            ...(turnResult.retryAfterMs !== undefined
+              ? { retry_after_ms: turnResult.retryAfterMs }
+              : {}),
+          }),
+        );
+        return;
+      }
+
+      if (turnResult.status === 'duplicate') {
+        // No se conserva la respuesta original: una repeticion del mismo ID
+        // recibe un error explicito y NO vuelve a inferir ni a consumir cuota.
+        connection.send(
+          encodeServerToDeviceMessage({
+            type: 'error',
+            code:
+              turnResult.phase === 'in_progress'
+                ? 'turn_in_progress'
+                : 'turn_already_processed',
+            message:
+              turnResult.phase === 'in_progress'
+                ? 'Ese turno todavía está en curso; no se repite la inferencia.'
+                : 'Ese turno ya fue admitido; no se repite la inferencia.',
+          }),
+        );
+        return;
+      }
+
+      if (turnResult.value > 0) {
+        // FASE 2.4: tokens reales reportados por Gemini. El request ya se
+        // reservó antes del turno; aca solo se agrega el consumo de tokens.
         recordUsageEvent(this.#sqlExecutor(), {
           accountId: this.#accountId,
-          tokens: turnReportedUsage.totalTokens,
+          tokens: turnResult.value,
           requests: 0,
           voiceSeconds: 0,
           atMilliseconds: Date.now(),
         });
       }
-} catch (error) {
+    } catch (error) {
       // FASE 2.8 — el request ya se reservó antes del turno (reserva atómica),
       // así que un fallo NO vuelve a contarse: hacerlo cobraba dos veces el mismo
       // intento. Verificado en staging: el turno fallido dejaba 2 filas.
