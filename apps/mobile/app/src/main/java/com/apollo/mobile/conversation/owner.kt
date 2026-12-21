@@ -3,6 +3,7 @@ package com.apollo.mobile.conversation
 import com.apollo.mobile.session.reconnect.ReconnectScheduler
 import com.apollo.mobile.transport.DeviceCredential
 import com.apollo.mobile.transport.DeviceSocketFactory
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Dueño único de la sesión de conversación.
@@ -21,7 +22,8 @@ class ConversationOwner(
     private val nowMillisecondsPort: () -> Long = { System.currentTimeMillis() }
 ) {
 
-    /** Additional observers used by hosts such as the React bridge. */
+    private val turnSequence = AtomicLong(0)
+
     interface Observer {
         fun onStateChanged(state: ConversationState) = Unit
         fun onTurnsChanged(turns: List<ConversationTurn>) = Unit
@@ -154,8 +156,16 @@ class ConversationOwner(
                     )
                 }
                 ConversationContract.INBOUND_ERROR -> {
-                    val notice = TurnError.describe(inbound.errorCode, inbound.errorMessage)
-                    markLastPendingAnswered(ConversationTurn.TurnState.FAILED)
+                    val notice = TurnError.describe(
+                        inbound.errorCode,
+                        inbound.errorMessage,
+                        inbound.retryAfterMs,
+                    )
+                    // Un turno todavía en curso puede entregar su respuesta
+                    // original; no se marca fallido antes de tiempo.
+                    if (notice.category != TurnErrorNotice.Category.TURN_IN_PROGRESS) {
+                        markLastPendingAnswered(ConversationTurn.TurnState.FAILED)
+                    }
                     synchronized(observers) { observers.toList() }.forEach { it.onTurnError(notice) }
                     noticeListener?.invoke(notice.text)
                     publishHistory()
@@ -175,12 +185,15 @@ class ConversationOwner(
         currentSession = null
     }
 
-    fun send(text: String): String? {
+    fun send(text: String, clientTurnId: String? = null): String? {
         // A persisted token is not enough to send: the existing Apollo
         // conversation socket must have completed its authenticated hello.
         if (state != ConversationState.ONLINE) return null
         val session = currentSession ?: return null
-        val turnId = nextLocalTurnId()
+        // Un reintento de transporte del mismo turno debe conservar el mismo
+        // client_turn_id para que el servidor detecte el duplicado por ID y no
+        // por comparación de texto. Un mensaje nuevo del usuario recibe otro ID.
+        val turnId = clientTurnId ?: nextLocalTurnId()
         val wasSent = session.sendText(text, clientTurnId = turnId)
         if (!wasSent) return null
         history.add(
@@ -213,5 +226,11 @@ class ConversationOwner(
         history.markAnswered(pending.turnId, state)
     }
 
-    private fun nextLocalTurnId(): String = "turn-${nowMillisecondsPort()}"
+    /**
+     * Dos mensajes distintos no pueden compartir ID: el reloj solo no alcanza
+     * (dos envíos en el mismo milisegundo). El contador hace único cada turno
+     * local sin cambiar el prefijo `turn-` que ya usan los clientes.
+     */
+    private fun nextLocalTurnId(): String =
+        "turn-${nowMillisecondsPort()}-${turnSequence.incrementAndGet()}"
 }

@@ -18,6 +18,8 @@ data class TurnErrorNotice(
     enum class Category {
         QUOTA_PER_MINUTE,
         QUOTA_EXHAUSTED,
+        TURN_IN_PROGRESS,
+        TURN_ALREADY_PROCESSED,
         NOT_AUTHENTICATED,
         NOT_AUTHORIZED,
 BILLING,
@@ -43,14 +45,45 @@ object TurnError {
     fun describeFloodBlock(): TurnErrorNotice = TurnErrorNotice(
         category = TurnErrorNotice.Category.QUOTA_PER_MINUTE,
         title = "Esperá un momento",
-        detail = "Demasiadas peticiones seguidas. Esperá un segundo y seguí; " +
+        detail = "Demasiadas peticiones seguidas. Esperá un momento y seguí; " +
             "no se te terminó la cuota.",
         isConnectionFailure = false,
     )
 
-    fun describe(code: String?, message: String?): TurnErrorNotice {
+    /** El plazo solo se muestra si el servidor lo mandó; nunca se inventa. */
+    private fun waitText(retryAfterMs: Long?): String {
+        if (retryAfterMs == null || retryAfterMs <= 0L) {
+            return "El servidor no indicó cuánto falta. Esperá antes de volver a intentar."
+        }
+        val seconds = (retryAfterMs + 999L) / 1000L
+        return "Volvé a intentar en $seconds segundos."
+    }
+
+    fun describe(code: String?, message: String?, retryAfterMs: Long? = null): TurnErrorNotice {
         val normalizedMessage = (message ?: "").lowercase()
         val normalizedCode = (code ?: "").lowercase()
+
+        // Una repeticion de transporte no crea otra inferencia. El servidor no
+        // guarda la respuesta original, asi que se informa el estado real.
+        if (normalizedCode == "turn_in_progress") {
+            return TurnErrorNotice(
+                category = TurnErrorNotice.Category.TURN_IN_PROGRESS,
+                title = "Turno en curso",
+                detail = "Ese turno todavía se está procesando. Esperá su respuesta; " +
+                    "no se repite la inferencia.",
+                isConnectionFailure = false,
+            )
+        }
+
+        if (normalizedCode == "turn_already_processed") {
+            return TurnErrorNotice(
+                category = TurnErrorNotice.Category.TURN_ALREADY_PROCESSED,
+                title = "Turno ya procesado",
+                detail = "Ese turno ya fue admitido y no se repite la inferencia. " +
+                    "Escribí un mensaje nuevo si necesitás otra respuesta.",
+                isConnectionFailure = false,
+            )
+        }
 
         if (normalizedCode == "rate_limited") {
             return describeFloodBlock()
@@ -63,7 +96,7 @@ object TurnError {
                 category = TurnErrorNotice.Category.QUOTA_PER_MINUTE,
                 title = "Esperá un momento",
                 detail = "Se alcanzó el máximo de turnos por minuto de este entorno. " +
-                    "Esperá a que se libere el intervalo de 60 segundos y volvé a intentar.",
+                    waitText(retryAfterMs),
                 isConnectionFailure = false,
             )
         }

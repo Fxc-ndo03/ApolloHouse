@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { fetchWithTimeout } from '@/http/fetch';
+import { fetchWithTimeout, type FetchImplementation } from '@/http/fetch';
 
 // dolarapi.com is free and keyless — a dedicated client keeps the daily "¿a
 // cuánto está el blue?" instant and off the Tavily search quota.
@@ -37,7 +37,7 @@ async function requestDollarApi<ParsedPayload>(
   fetchImpl: DollarHttpFetchImplementation | undefined,
   timeoutMilliseconds: number,
 ): Promise<ParsedPayload> {
-  const fetchImplementation: typeof fetch =
+  const fetchImplementation: FetchImplementation =
     fetchImpl === undefined
       ? globalThis.fetch
       : (url: string | URL | Request, init?: RequestInit) => fetchImpl(String(url));

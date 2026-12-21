@@ -10,6 +10,10 @@ import {
   shouldOfferInstall,
   type UpdateStatus,
 } from '@/components/Settings/updateState';
+import {
+  describePcBridgeStatus,
+  type PcBridgeStatus,
+} from '@/components/Settings/pcBridgeStatus';
 import { useAppStore } from '@/store';
 import type { Appearance } from '@/store';
 import { applyAppearance } from '@/components/ui/applyAppearance';
@@ -123,9 +127,12 @@ function showValue(key: string, v: unknown): string {
   if (typeof v === 'number') return String(v);
   if (key === 'deviceSharedSecret') return v ? '••••••••' : '(vacío)';
   if (key === 'responseOutputTarget') return v === 'pc' ? 'PC' : 'Dispositivo';
-  if (key === 'appearance.accent') return ACCENTS.find((a) => a.k === v)?.name ?? String(v);
-  if (key === 'appearance.textSize') return TEXT_SIZES.find((a) => a.k === v)?.name ?? String(v);
-  if (key === 'appearance.uiStyle') return UI_STYLES.find((a) => a.k === v)?.name ?? String(v);
+  if (key === 'appearance.accent')
+    return ACCENTS.find((a) => a.k === v)?.name ?? String(v);
+  if (key === 'appearance.textSize')
+    return TEXT_SIZES.find((a) => a.k === v)?.name ?? String(v);
+  if (key === 'appearance.uiStyle')
+    return UI_STYLES.find((a) => a.k === v)?.name ?? String(v);
   if (key === 'appearance.mode') {
     return v === 'dark' ? 'Oscuro' : v === 'light' ? 'Claro' : 'Sistema';
   }
@@ -158,8 +165,7 @@ export function SettingsWindow() {
   const [result, setResult] = useState<string | null>(null);
   const route = stack[stack.length - 1];
 
-  const patch = (p: Partial<Draft>) =>
-    setDraft((d) => (d ? { ...d, ...p } : d));
+  const patch = (p: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...p } : d));
   const patchAppearance = (p: Partial<Appearance>) =>
     setDraft((d) => (d ? { ...d, appearance: { ...d.appearance, ...p } } : d));
 
@@ -170,7 +176,9 @@ export function SettingsWindow() {
       try {
         const live = await getAutostartEnabled();
         if (typeof live === 'boolean') autostartEnabled = live;
-      } catch { /* noop */ }
+      } catch {
+        /* noop */
+      }
       const d: Draft = {
         workerUrl: s.worker_url ?? '',
         deviceSharedSecret: s.device_shared_secret ?? '',
@@ -221,7 +229,9 @@ export function SettingsWindow() {
     const out: string[] = [];
     (Object.keys(LABELS) as string[]).forEach((k) => {
       const get = (o: Draft) =>
-        k.startsWith('appearance.') ? o.appearance[k.slice(11) as keyof Appearance] : (o as unknown as Record<string, unknown>)[k];
+        k.startsWith('appearance.')
+          ? o.appearance[k.slice(11) as keyof Appearance]
+          : (o as unknown as Record<string, unknown>)[k];
       if (JSON.stringify(get(draft)) !== JSON.stringify(get(saved))) out.push(k);
     });
     return out;
@@ -259,7 +269,10 @@ export function SettingsWindow() {
       await updateSettings({
         worker_url: draft.workerUrl,
         device_shared_secret: draft.deviceSharedSecret,
-        wake_words: draft.wakeWords.split(',').map((w) => w.trim()).filter(Boolean),
+        wake_words: draft.wakeWords
+          .split(',')
+          .map((w) => w.trim())
+          .filter(Boolean),
         use_vosk_wake: draft.useVoskWake,
         wake_model_dir: draft.wakeModelDir || null,
         response_output_target: draft.responseOutputTarget,
@@ -316,7 +329,9 @@ export function SettingsWindow() {
       setTimeout(async () => {
         try {
           await stopSidecar();
-        } catch { /* noop */ }
+        } catch {
+          /* noop */
+        }
         setTesting(false);
         setResult('Conexión OK. Guardá y reiniciá la app.');
       }, 1500);
@@ -342,10 +357,7 @@ export function SettingsWindow() {
       <div key={route} className={'apollo-settings-anim ' + dir}>
         {route === 'home' && <SettingsHome go={go} draft={draft} />}
         {route === 'profile' && (
-          <ProfilePage
-            onBack={back}
-            onSignedOut={() => setStack(['home'])}
-          />
+          <ProfilePage onBack={back} onSignedOut={() => setStack(['home'])} />
         )}
         {route === 'appearance' && (
           <AppearancePage draft={draft} patchAppearance={patchAppearance} onBack={back} />
@@ -354,20 +366,26 @@ export function SettingsWindow() {
           <LanguagePage draft={draft} patch={patch} onBack={back} />
         )}
         {route === 'voice' && (
-          <VoicePage draft={draft} patch={patch} testing={testing} onTestVoice={() => void (async () => {
-            setTesting(true);
-            try {
-              await testTts();
-              setTimeout(() => setTesting(false), 2000);
-            } catch {
-              setTesting(false);
-              setResult('No se pudo reproducir la voz.');
+          <VoicePage
+            draft={draft}
+            patch={patch}
+            testing={testing}
+            onTestVoice={() =>
+              void (async () => {
+                setTesting(true);
+                try {
+                  await testTts();
+                  setTimeout(() => setTesting(false), 2000);
+                } catch {
+                  setTesting(false);
+                  setResult('No se pudo reproducir la voz.');
+                }
+              })()
             }
-          })()} onBack={back} />
+            onBack={back}
+          />
         )}
-        {route === 'audio' && (
-          <AudioPage draft={draft} patch={patch} onBack={back} />
-        )}
+        {route === 'audio' && <AudioPage draft={draft} patch={patch} onBack={back} />}
         {route === 'connection' && (
           <ConnectionPage
             draft={draft}
@@ -379,12 +397,21 @@ export function SettingsWindow() {
           />
         )}
         {route === 'system' && (
-          <SystemPage draft={draft} patch={patch} onBack={back} onReload={() => void loadAll()} />
+          <SystemPage
+            draft={draft}
+            patch={patch}
+            onBack={back}
+            onReload={() => void loadAll()}
+          />
         )}
         {route === 'updates' && <UpdatePage onBack={back} />}
       </div>
 
-      {result && <p className="apollo-settings-toast" role="status">{result}</p>}
+      {result && (
+        <p className="apollo-settings-toast" role="status">
+          {result}
+        </p>
+      )}
 
       <div className={'apollo-changes-bar' + (n ? ' on' : '')}>
         <span className="apollo-changes-dot" />
@@ -401,7 +428,12 @@ export function SettingsWindow() {
 
       {review && (
         <div className="apollo-sheet-ov" onClick={() => setReview(false)}>
-          <div className="apollo-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Revisar cambios">
+          <div
+            className="apollo-sheet"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="Revisar cambios"
+          >
             <h2>Tu experiencia</h2>
             {n === 0 ? (
               <p className="apollo-hint">Sin cambios todavía.</p>
@@ -418,10 +450,19 @@ export function SettingsWindow() {
               </div>
             )}
             <div className="apollo-sheet-act">
-              <button type="button" className="apollo-btn ghost" onClick={() => void discard()}>
+              <button
+                type="button"
+                className="apollo-btn ghost"
+                onClick={() => void discard()}
+              >
                 Descartar
               </button>
-              <button type="button" className="apollo-btn" disabled={!n} onClick={() => void apply()}>
+              <button
+                type="button"
+                className="apollo-btn"
+                disabled={!n}
+                onClick={() => void apply()}
+              >
                 Aplicar
               </button>
             </div>
@@ -440,10 +481,30 @@ function getVal(o: Draft, k: string): unknown {
 
 /* ---------------- componentes de página ---------------- */
 
-function SettingsHome({ go, draft }: { go: (r: 'profile' | 'appearance' | 'language' | 'voice' | 'audio' | 'connection' | 'system' | 'updates') => void; draft: Draft }) {
+function SettingsHome({
+  go,
+  draft,
+}: {
+  go: (
+    r:
+      | 'profile'
+      | 'appearance'
+      | 'language'
+      | 'voice'
+      | 'audio'
+      | 'connection'
+      | 'system'
+      | 'updates',
+  ) => void;
+  draft: Draft;
+}) {
   const account = useAppStore((s) => s.account);
   return (
-    <Page title="Configuración" subtitle="Personalizá Apollo a tu manera." onBack={() => {}}>
+    <Page
+      title="Configuración"
+      subtitle="Personalizá Apollo a tu manera."
+      onBack={() => {}}
+    >
       <Label>Cuenta</Label>
       <Group>
         <Row
@@ -461,42 +522,97 @@ function SettingsHome({ go, draft }: { go: (r: 'profile' | 'appearance' | 'langu
       </Group>
       <Label>Personalización</Label>
       <Group>
-        <Row icon="pen" title="Apariencia" sub="Tema, color, texto y estilo" onClick={() => go('appearance')} />
-        <Row icon="globe" title="Idioma" sub={LANGS.find((l) => l.code === draft.ttsLanguage)?.native ?? draft.ttsLanguage} onClick={() => go('language')} />
+        <Row
+          icon="pen"
+          title="Apariencia"
+          sub="Tema, color, texto y estilo"
+          onClick={() => go('appearance')}
+        />
+        <Row
+          icon="globe"
+          title="Idioma"
+          sub={
+            LANGS.find((l) => l.code === draft.ttsLanguage)?.native ?? draft.ttsLanguage
+          }
+          onClick={() => go('language')}
+        />
       </Group>
       <Label>Voz y audio</Label>
       <Group>
-        <Row icon="msg" title="Voz de Apollo" sub={`${draft.ttsProvider === 'cloudflare' ? 'Cloudflare' : 'Gemini'} · ${draft.ttsVoice}`} onClick={() => go('voice')} />
-        <Row icon="vol" title="Audio" sub={draft.micMuted ? 'Mic silenciado' : 'Mic y voz activos'} onClick={() => go('audio')} />
+        <Row
+          icon="msg"
+          title="Voz de Apollo"
+          sub={`${draft.ttsProvider === 'cloudflare' ? 'Cloudflare' : 'Gemini'} · ${draft.ttsVoice}`}
+          onClick={() => go('voice')}
+        />
+        <Row
+          icon="vol"
+          title="Audio"
+          sub={draft.micMuted ? 'Mic silenciado' : 'Mic y voz activos'}
+          onClick={() => go('audio')}
+        />
       </Group>
       <Label>Conexión</Label>
       <Group>
-        <Row icon="zap" title="Worker y dispositivos" sub={draft.workerUrl ? 'Configurado' : 'Falta Worker URL'} onClick={() => go('connection')} />
+        <Row
+          icon="zap"
+          title="Worker y dispositivos"
+          sub={draft.workerUrl ? 'Configurado' : 'Falta Worker URL'}
+          onClick={() => go('connection')}
+        />
       </Group>
-<Label>Sistema</Label>
-        <Group>
-          <Row icon="shield" title="Sistema" sub="Autostart y atajos" onClick={() => go('system')} />
-          <Row icon="up" title="Actualizaciones" sub="Version, canal y descargas" onClick={() => go('updates')} />
+      <Label>Sistema</Label>
+      <Group>
+        <Row
+          icon="shield"
+          title="Sistema"
+          sub="Autostart y atajos"
+          onClick={() => go('system')}
+        />
+        <Row
+          icon="up"
+          title="Actualizaciones"
+          sub="Version, canal y descargas"
+          onClick={() => go('updates')}
+        />
       </Group>
     </Page>
   );
 }
 
-function AppearancePage({ draft, patchAppearance, onBack }: {
+function AppearancePage({
+  draft,
+  patchAppearance,
+  onBack,
+}: {
   draft: Draft;
   patchAppearance: (p: Partial<Appearance>) => void;
   onBack: () => void;
 }) {
   const a = draft.appearance;
   return (
-    <Page title="Apariencia" subtitle="Cada cambio se previsualiza al instante." onBack={onBack}>
+    <Page
+      title="Apariencia"
+      subtitle="Cada cambio se previsualiza al instante."
+      onBack={onBack}
+    >
       <div className="apollo-card apollo-preview">
         <div className="apollo-preview-head">
-          <span className="apollo-preview-ico"><Icon n="msg" size={14} /></span> Apollo <em>● Online</em>
+          <span className="apollo-preview-ico">
+            <Icon n="msg" size={14} />
+          </span>{' '}
+          Apollo <em>● Online</em>
         </div>
-        <div className="apollo-bub">Un plan tranquilo para tu semana. ¿Agrego pausas?</div>
+        <div className="apollo-bub">
+          Un plan tranquilo para tu semana. ¿Agrego pausas?
+        </div>
         <div className="apollo-bub me">Sí, dejá el viernes libre</div>
-        <div className="apollo-preview-in">Preguntá lo que sea…<span><Icon n="up" size={14} /></span></div>
+        <div className="apollo-preview-in">
+          Preguntá lo que sea…
+          <span>
+            <Icon n="up" size={14} />
+          </span>
+        </div>
       </div>
 
       <Label>Tema</Label>
@@ -509,7 +625,10 @@ function AppearancePage({ draft, patchAppearance, onBack }: {
             aria-pressed={a.mode === m}
             onClick={() => patchAppearance({ mode: m })}
           >
-            <Icon n={m === 'system' ? 'monitor' : m === 'dark' ? 'moon' : 'sun'} size={20} />
+            <Icon
+              n={m === 'system' ? 'monitor' : m === 'dark' ? 'moon' : 'sun'}
+              size={20}
+            />
             <span>{m === 'system' ? 'Sistema' : m === 'dark' ? 'Oscuro' : 'Claro'}</span>
           </button>
         ))}
@@ -532,7 +651,9 @@ function AppearancePage({ draft, patchAppearance, onBack }: {
         ))}
       </div>
 
-      <Label value={TEXT_SIZES.find((x) => x.k === a.textSize)?.name}>Tamaño de texto</Label>
+      <Label value={TEXT_SIZES.find((x) => x.k === a.textSize)?.name}>
+        Tamaño de texto
+      </Label>
       <div className="apollo-opts cols4">
         {TEXT_SIZES.map((x) => (
           <button
@@ -565,7 +686,11 @@ function AppearancePage({ draft, patchAppearance, onBack }: {
   );
 }
 
-function LanguagePage({ draft, patch, onBack }: {
+function LanguagePage({
+  draft,
+  patch,
+  onBack,
+}: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   onBack: () => void;
@@ -574,7 +699,9 @@ function LanguagePage({ draft, patch, onBack }: {
   return (
     <Page title="Idioma" subtitle="El idioma en que habla Apollo." onBack={onBack}>
       <div className="apollo-card apollo-greet">
-        <div key={cur.code} className="apollo-hello-word">{cur.hello}</div>
+        <div key={cur.code} className="apollo-hello-word">
+          {cur.hello}
+        </div>
         <small>Respuestas en {cur.native}</small>
       </div>
       <Label>Idiomas</Label>
@@ -586,19 +713,29 @@ function LanguagePage({ draft, patch, onBack }: {
             title={l.native}
             onClick={() => patch({ ttsLanguage: l.code })}
             right={
-              <span className={'apollo-radio' + (l.code === draft.ttsLanguage ? ' on' : '')}>
+              <span
+                className={'apollo-radio' + (l.code === draft.ttsLanguage ? ' on' : '')}
+              >
                 <Icon n="check" size={14} />
               </span>
             }
           />
         ))}
       </Group>
-      <p className="apollo-hint">Asegurate de elegir una voz acorde al idioma en la página Voz.</p>
+      <p className="apollo-hint">
+        Asegurate de elegir una voz acorde al idioma en la página Voz.
+      </p>
     </Page>
   );
 }
 
-function VoicePage({ draft, patch, testing, onTestVoice, onBack }: {
+function VoicePage({
+  draft,
+  patch,
+  testing,
+  onTestVoice,
+  onBack,
+}: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   testing: boolean;
@@ -607,7 +744,10 @@ function VoicePage({ draft, patch, testing, onTestVoice, onBack }: {
 }) {
   return (
     <Page title="Voz de Apollo" subtitle="Elegí cómo querés que suene." onBack={onBack}>
-      <Field label="Palabras de activación (separadas por coma)" hint='Ej: "apollo,hey apollo"'>
+      <Field
+        label="Palabras de activación (separadas por coma)"
+        hint='Ej: "apollo,hey apollo"'
+      >
         <input
           className="apollo-input"
           value={draft.wakeWords}
@@ -619,10 +759,19 @@ function VoicePage({ draft, patch, testing, onTestVoice, onBack }: {
         <Row
           icon="mic"
           title="Vosk (detección offline)"
-          right={<Toggle on={draft.useVoskWake} onChange={(v) => patch({ useVoskWake: v })} label="Vosk offline" />}
+          right={
+            <Toggle
+              on={draft.useVoskWake}
+              onChange={(v) => patch({ useVoskWake: v })}
+              label="Vosk offline"
+            />
+          }
         />
       </Group>
-      <Field label="Directorio de modelos Vosk (opcional)" hint="Por defecto: juana_client/models">
+      <Field
+        label="Directorio de modelos Vosk (opcional)"
+        hint="Por defecto: juana_client/models"
+      >
         <input
           className="apollo-input"
           value={draft.wakeModelDir}
@@ -657,8 +806,16 @@ function VoicePage({ draft, patch, testing, onTestVoice, onBack }: {
           onChange={(e) => patch({ ttsVoice: e.target.value })}
         >
           {draft.ttsProvider === 'cloudflare'
-            ? CLOUDFLARE_VOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)
-            : GEMINI_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+            ? CLOUDFLARE_VOICES.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))
+            : GEMINI_VOICES.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
         </select>
       </Field>
       <Field label="Velocidad">
@@ -675,14 +832,23 @@ function VoicePage({ draft, patch, testing, onTestVoice, onBack }: {
           <span className="mono">{draft.ttsSpeed.toFixed(1)}x</span>
         </div>
       </Field>
-      <button type="button" className="apollo-btn ghost" disabled={testing} onClick={onTestVoice}>
+      <button
+        type="button"
+        className="apollo-btn ghost"
+        disabled={testing}
+        onClick={onTestVoice}
+      >
         {testing ? 'Probando…' : 'Probar voz'}
       </button>
     </Page>
   );
 }
 
-function AudioPage({ draft, patch, onBack }: {
+function AudioPage({
+  draft,
+  patch,
+  onBack,
+}: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   onBack: () => void;
@@ -694,13 +860,25 @@ function AudioPage({ draft, patch, onBack }: {
           icon="mic"
           title="Micrófono"
           sub={draft.micMuted ? 'Silenciado' : 'Activo'}
-          right={<Toggle on={!draft.micMuted} onChange={(v) => patch({ micMuted: !v })} label="Micrófono" />}
+          right={
+            <Toggle
+              on={!draft.micMuted}
+              onChange={(v) => patch({ micMuted: !v })}
+              label="Micrófono"
+            />
+          }
         />
         <Row
           icon="vol"
           title="Voz de Apollo"
           sub={draft.ttsMuted ? 'Silenciada' : 'Activa'}
-          right={<Toggle on={!draft.ttsMuted} onChange={(v) => patch({ ttsMuted: !v })} label="Voz" />}
+          right={
+            <Toggle
+              on={!draft.ttsMuted}
+              onChange={(v) => patch({ ttsMuted: !v })}
+              label="Voz"
+            />
+          }
         />
       </Group>
       <Field label="Dispositivo de entrada" hint="Se resuelve por nombre en cada inicio">
@@ -737,7 +915,42 @@ function AudioPage({ draft, patch, onBack }: {
   );
 }
 
-function ConnectionPage({ draft, patch, testing, onTest, onOutput, onBack }: {
+function PcBridgeStatusRow() {
+  const { pcbridgeStatus } = useTauriCommands();
+  const [status, setStatus] = useState<PcBridgeStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const next = await pcbridgeStatus();
+        if (active) setStatus(next);
+      } catch {
+        // No convertir un fallo de lectura en "Conectado": se muestra
+        // "No disponible" hasta que el backend responda.
+        if (active) setStatus(null);
+      }
+    };
+    void refresh();
+    const interval = setInterval(() => void refresh(), 2_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [pcbridgeStatus]);
+
+  const view = describePcBridgeStatus(status);
+  return <Row icon="monitor" title="PC Bridge" sub={`${view.label} — ${view.detail}`} />;
+}
+
+function ConnectionPage({
+  draft,
+  patch,
+  testing,
+  onTest,
+  onOutput,
+  onBack,
+}: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   testing: boolean;
@@ -764,16 +977,31 @@ function ConnectionPage({ draft, patch, testing, onTest, onOutput, onBack }: {
           placeholder="••••••••••••••••"
         />
       </Field>
-      <button type="button" className="apollo-btn ghost" disabled={testing} onClick={onTest}>
+      <button
+        type="button"
+        className="apollo-btn ghost"
+        disabled={testing}
+        onClick={onTest}
+      >
         {testing ? 'Probando…' : 'Probar conexión'}
       </button>
+      <Label>Estado del PC Bridge</Label>
+      <Group>
+        <PcBridgeStatusRow />
+      </Group>
       <Label>Core local (LAN)</Label>
       <Group>
         <Row
           icon="zap"
           title="Core local en Juana Manso"
           sub="Qwen local por LAN"
-          right={<Toggle on={draft.useLocalCore} onChange={(v) => patch({ useLocalCore: v })} label="Core local" />}
+          right={
+            <Toggle
+              on={draft.useLocalCore}
+              onChange={(v) => patch({ useLocalCore: v })}
+              label="Core local"
+            />
+          }
         />
       </Group>
       <Field label="Core LAN URL" hint="Ej: ws://192.168.100.8:9876">
@@ -802,7 +1030,12 @@ function ConnectionPage({ draft, patch, testing, onTest, onOutput, onBack }: {
   );
 }
 
-function SystemPage({ draft, patch, onBack, onReload }: {
+function SystemPage({
+  draft,
+  patch,
+  onBack,
+  onReload,
+}: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   onBack: () => void;
@@ -815,7 +1048,13 @@ function SystemPage({ draft, patch, onBack, onReload }: {
           icon="clock"
           title="Iniciar con Windows"
           sub="Apollo arranca en segundo plano"
-          right={<Toggle on={draft.autostartEnabled} onChange={(v) => patch({ autostartEnabled: v })} label="Autostart" />}
+          right={
+            <Toggle
+              on={draft.autostartEnabled}
+              onChange={(v) => patch({ autostartEnabled: v })}
+              label="Autostart"
+            />
+          }
         />
       </Group>
       <Label>Atajos de teclado</Label>
@@ -853,7 +1092,11 @@ function UpdatePage({ onBack }: { onBack: () => void }) {
   const apply = useCallback((next: UpdateStatus) => {
     // Android's bridge first replies "checking" and later emits the final
     // status. Do not let a delayed initial reply overwrite that final event.
-    if (next.status.kind === 'checking' && statusRef.current && statusRef.current.status.kind !== 'checking') {
+    if (
+      next.status.kind === 'checking' &&
+      statusRef.current &&
+      statusRef.current.status.kind !== 'checking'
+    ) {
       return;
     }
     statusRef.current = next;
@@ -968,20 +1211,23 @@ function UpdatePage({ onBack }: { onBack: () => void }) {
   const failureReason = status?.status.kind === 'failed' ? status.status.reason : '';
   const retryable = failureReason !== '' && isRetryableFailure(failureReason);
 
-  const postpone = useCallback((hours: number) => {
-    const deadline = postponeDeadline(Math.floor(Date.now() / 1000), hours);
-    if (!deadline.ok) return;
-    setDeferredUntil(deadline.untilEpochSeconds);
-    apply({
-      channel: status?.channel ?? 'stable',
-      installedVersion: status?.installedVersion ?? '?',
-      status: { kind: 'deferred', untilEpochSeconds: deadline.untilEpochSeconds },
-      latestVersion: status?.latestVersion ?? null,
-      notes: status?.notes ?? null,
-      publishedAt: status?.publishedAt ?? null,
-      message: `Se comprobara de nuevo en ${hours} h.`,
-    });
-  }, [apply, status]);
+  const postpone = useCallback(
+    (hours: number) => {
+      const deadline = postponeDeadline(Math.floor(Date.now() / 1000), hours);
+      if (!deadline.ok) return;
+      setDeferredUntil(deadline.untilEpochSeconds);
+      apply({
+        channel: status?.channel ?? 'stable',
+        installedVersion: status?.installedVersion ?? '?',
+        status: { kind: 'deferred', untilEpochSeconds: deadline.untilEpochSeconds },
+        latestVersion: status?.latestVersion ?? null,
+        notes: status?.notes ?? null,
+        publishedAt: status?.publishedAt ?? null,
+        message: `Se comprobara de nuevo en ${hours} h.`,
+      });
+    },
+    [apply, status],
+  );
 
   return (
     <Page
@@ -991,11 +1237,27 @@ function UpdatePage({ onBack }: { onBack: () => void }) {
     >
       <Label>Estado</Label>
       <Group>
-        <Row icon="check" title="Version instalada" sub={status?.installedVersion ?? '-'} />
-        <Row icon="shield" title="Canal" sub={status?.channel === 'staging' ? 'STAGING (pruebas)' : 'Estable'} />
-        <Row icon="clock" title="Ultima comprobacion" sub={lastChecked ?? 'Sin comprobar'} />
+        <Row
+          icon="check"
+          title="Version instalada"
+          sub={status?.installedVersion ?? '-'}
+        />
+        <Row
+          icon="shield"
+          title="Canal"
+          sub={status?.channel === 'staging' ? 'STAGING (pruebas)' : 'Estable'}
+        />
+        <Row
+          icon="clock"
+          title="Ultima comprobacion"
+          sub={lastChecked ?? 'Sin comprobar'}
+        />
         {deferredUntil !== null && (
-          <Row icon="msg" title="Pospuesta hasta" sub={new Date(deferredUntil * 1000).toLocaleString()} />
+          <Row
+            icon="msg"
+            title="Pospuesta hasta"
+            sub={new Date(deferredUntil * 1000).toLocaleString()}
+          />
         )}
       </Group>
 
@@ -1003,7 +1265,11 @@ function UpdatePage({ onBack }: { onBack: () => void }) {
         <>
           <Label>Disponible</Label>
           <Group>
-            <Row icon="up" title={`Version ${status.latestVersion}`} sub={status.publishedAt ?? ''} />
+            <Row
+              icon="up"
+              title={`Version ${status.latestVersion}`}
+              sub={status.publishedAt ?? ''}
+            />
             {status.notes ? <Row icon="msg" title="Notas" sub={status.notes} /> : null}
           </Group>
         </>
@@ -1020,7 +1286,11 @@ function UpdatePage({ onBack }: { onBack: () => void }) {
         <Row
           icon="bell"
           title={busy ? 'Un momento...' : 'Comprobar ahora'}
-          sub={retryable ? 'El ultimo intento fallo; puedes reintentar' : 'Consulta el canal de esta app'}
+          sub={
+            retryable
+              ? 'El ultimo intento fallo; puedes reintentar'
+              : 'Consulta el canal de esta app'
+          }
           onClick={busy ? undefined : () => void check()}
         />
         {canInstall && (

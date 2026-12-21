@@ -1,18 +1,16 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import {
-  listen as tauriListen,
-  UnlistenFn,
-} from '@tauri-apps/api/event';
+import { listen as tauriListen, UnlistenFn } from '@tauri-apps/api/event';
 import { useEffect, useCallback } from 'react';
 import { useAppStore } from '@/store';
 import type { OrbState as StoreOrbState } from '@/store';
 import { describeTurnError } from '@/components/Chat/turnError';
 
-const TAURI_AVAILABLE = typeof window !== 'undefined'
+const TAURI_AVAILABLE =
+  typeof window !== 'undefined' &&
   // @ts-expect-error __TAURI__ injected at runtime by Tauri
-  && (typeof window.__TAURI__ !== 'undefined'
+  (typeof window.__TAURI__ !== 'undefined' ||
     // @ts-expect-error Tauri v2 internals
-    || typeof window.__TAURI_INTERNALS__ !== 'undefined');
+    typeof window.__TAURI_INTERNALS__ !== 'undefined');
 
 // FASE 2.12: el panel de cuenta lo importa. Se exporta el MISMO wrapper que usa
 // el resto del hook (mismo TAURI_AVAILABLE, mismo manejo de error): asi el
@@ -159,236 +157,248 @@ export function useTauriCommands() {
     return () => {};
   }, [setConnectionStatus, setOrbState, addMessage, setSidecarRunning]);
 
-interface TauriListenerDeps {
-  setConnectionStatus: (status: { status: 'disconnected' | 'connecting' | 'connected' | 'authenticated' | 'error'; error?: string }) => void;
-  setOrbState: (state: Partial<StoreOrbState>) => void;
-  addMessage: (message: { role: 'user' | 'assistant' | 'system'; content: string }) => void;
-  setSidecarRunning: (running: boolean) => void;
-}
+  interface TauriListenerDeps {
+    setConnectionStatus: (status: {
+      status: 'disconnected' | 'connecting' | 'connected' | 'authenticated' | 'error';
+      error?: string;
+    }) => void;
+    setOrbState: (state: Partial<StoreOrbState>) => void;
+    addMessage: (message: {
+      role: 'user' | 'assistant' | 'system';
+      content: string;
+    }) => void;
+    setSidecarRunning: (running: boolean) => void;
+  }
 
-async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[]> {
-  const { setConnectionStatus, setOrbState, addMessage, setSidecarRunning } = deps;
-  const unlisteners: UnlistenFn[] = [];
-  let textResponseBuffer = '';
-  let isStreamingResponse = false;
+  async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[]> {
+    const { setConnectionStatus, setOrbState, addMessage, setSidecarRunning } = deps;
+    const unlisteners: UnlistenFn[] = [];
+    let textResponseBuffer = '';
+    let isStreamingResponse = false;
 
-  /** Corte limpio: un stream o turno interrumpido nunca deja 'responding' colgado. */
-  const resetTurnState = () => {
-    textResponseBuffer = '';
-    isStreamingResponse = false;
-    setOrbState({ state: 'idle', caption: undefined });
-    useAppStore.getState().dropTrailingEmptyAssistant();
-  };
+    /** Corte limpio: un stream o turno interrumpido nunca deja 'responding' colgado. */
+    const resetTurnState = () => {
+      textResponseBuffer = '';
+      isStreamingResponse = false;
+      setOrbState({ state: 'idle', caption: undefined });
+      useAppStore.getState().dropTrailingEmptyAssistant();
+    };
 
-  const handleProtocolMessage = (msg: any) => {
-    switch (msg.type) {
-      case 'connection_state':
-        if (msg.state === 'error') {
-          setConnectionStatus({ status: 'error', error: msg.error });
+    const handleProtocolMessage = (msg: any) => {
+      switch (msg.type) {
+        case 'connection_state':
+          if (msg.state === 'error') {
+            setConnectionStatus({ status: 'error', error: msg.error });
+            resetTurnState();
+          } else {
+            setConnectionStatus({ status: msg.state });
+            if (msg.state === 'disconnected') resetTurnState();
+          }
+          break;
+        case 'ui_state':
+          setOrbState({
+            state: msg.state,
+            caption: msg.caption,
+            emotion: msg.emotion,
+            accentColor: msg.accent_color,
+          });
+          // Solo los captions sustantivos llegan al chat; los transitorios
+          // ("Pensando…") viven en header/orbe. Upsert: jamás duplica.
+          if (msg.caption && !isTransientCaption(msg.caption)) {
+            upsertAssistantMessage(msg.caption);
+          }
+          break;
+        case 'tts_start':
+          setOrbState({ state: 'speaking' });
+          break;
+        case 'tts_end':
+        case 'tts_aborted':
+          setOrbState({ state: 'idle' });
+          break;
+        case 'turn_end':
+          if (msg.expects_reply) {
+            setOrbState({ state: 'listening' });
+          } else {
+            setOrbState({ state: 'idle' });
+          }
+          break;
+        case 'confirm_request':
+          setOrbState({ state: 'confirming', caption: msg.summary });
+          break;
+        case 'error':
           resetTurnState();
-        } else {
-          setConnectionStatus({ status: msg.state });
-          if (msg.state === 'disconnected') resetTurnState();
-        }
-        break;
-      case 'ui_state':
-        setOrbState({
-          state: msg.state,
-          caption: msg.caption,
-          emotion: msg.emotion,
-          accentColor: msg.accent_color,
-        });
-        // Solo los captions sustantivos llegan al chat; los transitorios
-        // ("Pensando…") viven en header/orbe. Upsert: jamás duplica.
-        if (msg.caption && !isTransientCaption(msg.caption)) {
-          upsertAssistantMessage(msg.caption);
-        }
-        break;
-      case 'tts_start':
-        setOrbState({ state: 'speaking' });
-        break;
-      case 'tts_end':
-      case 'tts_aborted':
-        setOrbState({ state: 'idle' });
-        break;
-      case 'turn_end':
-        if (msg.expects_reply) {
+          setOrbState({
+            state: 'error',
+            caption: describeTurnError(msg.code ?? 'unknown', msg.message ?? '').title,
+          });
+          break;
+        case 'text_response':
+          upsertAssistantMessage(msg.text);
+          break;
+        case 'voice_transcript':
+          addMessage({ role: 'user', content: msg.text });
+          break;
+        case 'alarm_ring':
+          setOrbState({ state: 'alarm', caption: msg.label });
+          break;
+      }
+    };
+
+    unlisteners.push(
+      await listen('orb-state-change', (event: TauriEvent<string>) => {
+        setOrbState({ state: event.payload as OrbState });
+      }),
+    );
+
+    unlisteners.push(
+      await listen('tts-start', (event: TauriEvent<any>) => {
+        setOrbState({ state: 'speaking', caption: event.payload?.caption });
+      }),
+    );
+
+    unlisteners.push(
+      await listen('tts-end', () => {
+        setOrbState({ state: 'idle', caption: undefined });
+      }),
+    );
+
+    unlisteners.push(
+      await listen('tts-aborted', () => {
+        setOrbState({ state: 'idle', caption: undefined });
+      }),
+    );
+
+    unlisteners.push(
+      await listen('turn-end', (event: TauriEvent<any>) => {
+        if (event.payload?.expectsReply) {
           setOrbState({ state: 'listening' });
         } else {
           setOrbState({ state: 'idle' });
         }
-        break;
-      case 'confirm_request':
-        setOrbState({ state: 'confirming', caption: msg.summary });
-        break;
-      case 'error':
-        resetTurnState();
-        setOrbState({ state: 'error', caption: describeTurnError(msg.code ?? 'unknown', msg.message ?? '').title });
-        break;
-      case 'text_response':
-        upsertAssistantMessage(msg.text);
-        break;
-      case 'voice_transcript':
-        addMessage({ role: 'user', content: msg.text });
-        break;
-      case 'alarm_ring':
-        setOrbState({ state: 'alarm', caption: msg.label });
-        break;
-    }
-  };
+      }),
+    );
 
-  unlisteners.push(
-    await listen('orb-state-change', (event: TauriEvent<string>) => {
-      setOrbState({ state: event.payload as OrbState });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('tts-start', (event: TauriEvent<any>) => {
-      setOrbState({ state: 'speaking', caption: event.payload?.caption });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('tts-end', () => {
-      setOrbState({ state: 'idle', caption: undefined });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('tts-aborted', () => {
-      setOrbState({ state: 'idle', caption: undefined });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('turn-end', (event: TauriEvent<any>) => {
-      if (event.payload?.expectsReply) {
-        setOrbState({ state: 'listening' });
-      } else {
-        setOrbState({ state: 'idle' });
-      }
-    }),
-  );
-
-  unlisteners.push(
-    await listen('confirm-request', (event: TauriEvent<any>) => {
-      setOrbState({ state: 'confirming', caption: event.payload?.summary });
-      addMessage({
-        role: 'system',
-        content: `Confirmacion requerida: ${event.payload?.summary}`,
-      });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('error', (event: TauriEvent<any>) => {
-      const rawCode = typeof event.payload?.code === 'string' ? event.payload.code : 'unknown';
-      const rawMessage =
-        typeof event.payload?.message === 'string' ? event.payload.message : '';
-      const described = describeTurnError(rawCode, rawMessage);
-      resetTurnState();
-      setOrbState({ state: 'error', caption: described.title });
-      addMessage({
-        role: 'system',
-        content: `${described.title}: ${described.detail}`,
-      });
-      // Un rechazo por cuota NO es una caída del WebSocket: marcar la conexión
-      // como 'error' hacía que Apollo quedara en rojo aunque el siguiente turno
-      // funcionara. Solo los fallos de transporte tocan el estado.
-      if (described.isConnectionFailure) {
-        setConnectionStatus({ status: 'error', error: described.detail });
-      }
-    }),
-  );
-
-  unlisteners.push(
-    await listen('play-effect', (event: TauriEvent<any>) => {
-      console.log('Play effect:', event.payload?.name);
-    }),
-  );
-
-  unlisteners.push(
-    await listen('alarm-ring', (event: TauriEvent<any>) => {
-      setOrbState({ state: 'alarm', caption: event.payload?.label || 'Alarma' });
-      addMessage({
-        role: 'system',
-        content: `Alarma: ${event.payload?.label || 'Sonando'}`,
-      });
-    }),
-  );
-
-  unlisteners.push(
-    await listen('response-output-target', (event: TauriEvent<any>) => {
-      console.log('Response output target:', event.payload?.target);
-    }),
-  );
-
-  unlisteners.push(
-    await listen('sidecar-exited', () => {
-      setSidecarRunning(false);
-      setConnectionStatus({ status: 'disconnected' });
-      resetTurnState();
-    }),
-  );
-
-  unlisteners.push(
-    await listen('text-response-chunk', (event: TauriEvent<string>) => {
-      textResponseBuffer += event.payload;
-      if (!isStreamingResponse) {
-        isStreamingResponse = true;
-        setOrbState({ state: 'responding' });
-      }
-      ensureEmptyAssistantMessage();
-      const msgs = useAppStore.getState().messages;
-      const lastMsg = msgs[msgs.length - 1];
-      if (lastMsg && lastMsg.role === 'assistant') {
-        useAppStore.setState({
-          messages: msgs.map((m, i) =>
-            i === msgs.length - 1 ? { ...m, content: textResponseBuffer } : m,
-          ),
+    unlisteners.push(
+      await listen('confirm-request', (event: TauriEvent<any>) => {
+        setOrbState({ state: 'confirming', caption: event.payload?.summary });
+        addMessage({
+          role: 'system',
+          content: `Confirmacion requerida: ${event.payload?.summary}`,
         });
-      }
-    }),
-  );
+      }),
+    );
 
-  unlisteners.push(
-    await listen('text-response-end', () => {
-      if (textResponseBuffer.length > 0) {
+    unlisteners.push(
+      await listen('error', (event: TauriEvent<any>) => {
+        const rawCode =
+          typeof event.payload?.code === 'string' ? event.payload.code : 'unknown';
+        const rawMessage =
+          typeof event.payload?.message === 'string' ? event.payload.message : '';
+        const described = describeTurnError(
+          rawCode,
+          rawMessage,
+          event.payload?.retry_after_ms,
+        );
+        resetTurnState();
+        setOrbState({ state: 'error', caption: described.title });
+        addMessage({
+          role: 'system',
+          content: `${described.title}: ${described.detail}`,
+        });
+        // Un rechazo por cuota NO es una caída del WebSocket: marcar la conexión
+        // como 'error' hacía que Apollo quedara en rojo aunque el siguiente turno
+        // funcionara. Solo los fallos de transporte tocan el estado.
+        if (described.isConnectionFailure) {
+          setConnectionStatus({ status: 'error', error: described.detail });
+        }
+      }),
+    );
+
+    unlisteners.push(
+      await listen('play-effect', (event: TauriEvent<any>) => {
+        console.log('Play effect:', event.payload?.name);
+      }),
+    );
+
+    unlisteners.push(
+      await listen('alarm-ring', (event: TauriEvent<any>) => {
+        setOrbState({ state: 'alarm', caption: event.payload?.label || 'Alarma' });
+        addMessage({
+          role: 'system',
+          content: `Alarma: ${event.payload?.label || 'Sonando'}`,
+        });
+      }),
+    );
+
+    unlisteners.push(
+      await listen('response-output-target', (event: TauriEvent<any>) => {
+        console.log('Response output target:', event.payload?.target);
+      }),
+    );
+
+    unlisteners.push(
+      await listen('sidecar-exited', () => {
+        setSidecarRunning(false);
+        // La captura/reproducción local puede caer mientras el chat sigue vivo.
+      }),
+    );
+
+    unlisteners.push(
+      await listen('text-response-chunk', (event: TauriEvent<string>) => {
+        textResponseBuffer += event.payload;
+        if (!isStreamingResponse) {
+          isStreamingResponse = true;
+          setOrbState({ state: 'responding' });
+        }
+        ensureEmptyAssistantMessage();
         const msgs = useAppStore.getState().messages;
         const lastMsg = msgs[msgs.length - 1];
-        if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content === '') {
+        if (lastMsg && lastMsg.role === 'assistant') {
           useAppStore.setState({
-            messages: msgs.slice(0, -1),
+            messages: msgs.map((m, i) =>
+              i === msgs.length - 1 ? { ...m, content: textResponseBuffer } : m,
+            ),
           });
         }
-      }
-      textResponseBuffer = '';
-      isStreamingResponse = false;
-      setOrbState({ state: 'idle' });
-    }),
-  );
+      }),
+    );
 
-  unlisteners.push(
-    await listen('protocol-message', (event: TauriEvent<any>) => {
-      handleProtocolMessage(event.payload);
-    }),
-  );
+    unlisteners.push(
+      await listen('text-response-end', () => {
+        if (textResponseBuffer.length > 0) {
+          const msgs = useAppStore.getState().messages;
+          const lastMsg = msgs[msgs.length - 1];
+          if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content === '') {
+            useAppStore.setState({
+              messages: msgs.slice(0, -1),
+            });
+          }
+        }
+        textResponseBuffer = '';
+        isStreamingResponse = false;
+        setOrbState({ state: 'idle' });
+      }),
+    );
 
-  return unlisteners;
-}
+    unlisteners.push(
+      await listen('protocol-message', (event: TauriEvent<any>) => {
+        handleProtocolMessage(event.payload);
+      }),
+    );
+
+    return unlisteners;
+  }
 
   const startSidecar = useCallback(async () => {
     try {
-      await invoke('start_sidecar');
+      await invokeStrict('start_sidecar');
       setSidecarRunning(true);
-      setConnectionStatus({ status: 'connecting' });
     } catch (e) {
       console.error('Failed to start sidecar:', e);
-      setConnectionStatus({ status: 'error', error: String(e) });
+      setSidecarRunning(false);
     }
     try {
-      await invoke('start_pcbridge');
+      await invokeStrict('start_pcbridge');
     } catch (e) {
       console.error('Failed to start PcBridge companion:', e);
     }
@@ -396,23 +406,22 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
 
   const stopSidecar = useCallback(async () => {
     try {
-      await invoke('stop_sidecar');
+      await invokeStrict('stop_sidecar');
       setSidecarRunning(false);
-      setConnectionStatus({ status: 'disconnected' });
       setOrbState({ state: 'idle' });
     } catch (e) {
       console.error('Failed to stop sidecar:', e);
     }
     try {
-      await invoke('stop_pcbridge');
+      await invokeStrict('stop_pcbridge');
     } catch (e) {
       console.error('Failed to stop PcBridge companion:', e);
     }
   }, [setConnectionStatus, setSidecarRunning, setOrbState]);
 
-  const sendText = useCallback(async (text: string) => {
+  const sendText = useCallback(async (text: string, requestId?: string) => {
     try {
-      await invoke('send_text_to_cloud_core', { text });
+      await invokeStrict('send_text_to_cloud_core', { text, request_id: requestId });
     } catch (e) {
       console.error('cloudcore-send error:', e);
       throw e;
@@ -497,7 +506,11 @@ async function setupTauriListeners(deps: TauriListenerDeps): Promise<UnlistenFn[
   }, []);
 
   const pcbridgeStatus = useCallback(async () => {
-    return await invoke<{ running: boolean; connected: boolean }>('pcbridge_status');
+    return await invokeStrict<{
+      running: boolean;
+      connected: boolean;
+      authorization_rejected: boolean;
+    }>('pcbridge_status');
   }, []);
 
   const getSidecarStatus = useCallback(async () => {

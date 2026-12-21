@@ -15,12 +15,17 @@ import '@/components/voice/Voice.css';
 import './App.css';
 import { AuthGate } from '@/auth/AuthGate';
 import { normalizeUpdateStatus } from '@/components/Settings/updateState';
+import {
+  describePcBridgeStatus,
+  type PcBridgeStatus,
+} from '@/components/Settings/pcBridgeStatus';
 
-const NAV_ITEMS: { id: ActiveSection; label: string; icon: 'home' | 'chat' | 'gear' }[] = [
-  { id: 'dashboard', label: 'Inicio', icon: 'home' },
-  { id: 'chat', label: 'Chat', icon: 'chat' },
-  { id: 'settings', label: 'Configuración', icon: 'gear' },
-];
+const NAV_ITEMS: { id: ActiveSection; label: string; icon: 'home' | 'chat' | 'gear' }[] =
+  [
+    { id: 'dashboard', label: 'Inicio', icon: 'home' },
+    { id: 'chat', label: 'Chat', icon: 'chat' },
+    { id: 'settings', label: 'Configuración', icon: 'gear' },
+  ];
 
 function Section({ id }: { id: ActiveSection }) {
   return (
@@ -38,7 +43,8 @@ export function App() {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [systemMode, setSystemMode] = useState<'dark' | 'light'>(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
     !window.matchMedia('(prefers-color-scheme: dark)').matches
       ? 'light'
       : 'dark',
@@ -50,33 +56,47 @@ export function App() {
     const applySystemMode = (mode: Theme | null) => {
       if (!disposed && (mode === 'dark' || mode === 'light')) setSystemMode(mode);
     };
-    const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-color-scheme: dark)')
-      : null;
-    const applyMediaMode = (matches: boolean) => applySystemMode(matches ? 'dark' : 'light');
+    const media =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const applyMediaMode = (matches: boolean) =>
+      applySystemMode(matches ? 'dark' : 'light');
     const onMediaChange = (event: MediaQueryListEvent) => applyMediaMode(event.matches);
     if (media) {
       applyMediaMode(media.matches);
-      try { media.addEventListener('change', onMediaChange); } catch {
+      try {
+        media.addEventListener('change', onMediaChange);
+      } catch {
         media.addListener(onMediaChange as any);
       }
     }
 
     // En Tauri usamos el tema nativo de Windows como fuente principal. WebView2
     // puede conservar un `prefers-color-scheme` desactualizado al reabrir la app.
-    void getCurrentWindow().theme().then(applySystemMode).catch(() => { /* navegador de preview */ });
-    void getCurrentWindow().onThemeChanged(({ payload }) => applySystemMode(payload))
+    void getCurrentWindow()
+      .theme()
+      .then(applySystemMode)
+      .catch(() => {
+        /* navegador de preview */
+      });
+    void getCurrentWindow()
+      .onThemeChanged(({ payload }) => applySystemMode(payload))
       .then((unlisten) => {
         if (disposed) unlisten();
         else unlistenNativeTheme = unlisten;
       })
-      .catch(() => { /* navegador de preview */ });
+      .catch(() => {
+        /* navegador de preview */
+      });
 
     return () => {
       disposed = true;
       unlistenNativeTheme?.();
       if (media) {
-        try { media.removeEventListener('change', onMediaChange); } catch {
+        try {
+          media.removeEventListener('change', onMediaChange);
+        } catch {
           media.removeListener(onMediaChange as any);
         }
       }
@@ -88,7 +108,11 @@ export function App() {
   }, [appearance, systemMode]);
 
   useEffect(() => {
-    void getCurrentWindow().maximize().catch(() => { /* noop */ });
+    void getCurrentWindow()
+      .maximize()
+      .catch(() => {
+        /* noop */
+      });
   }, []);
 
   // Updates are public and should be checked even while the login gate is shown.
@@ -100,20 +124,30 @@ export function App() {
           setUpdateAvailable(true);
           setUpdateNotice(status.latestVersion ?? 'Hay una versión nueva disponible');
         }
-      } catch { /* el panel de Actualizaciones conserva el detalle de errores */ }
+      } catch {
+        /* el panel de Actualizaciones conserva el detalle de errores */
+      }
     })();
   }, []);
 
   return (
     <>
-      <AuthGate><Authed updateAvailable={updateAvailable} /></AuthGate>
+      <AuthGate>
+        <Authed updateAvailable={updateAvailable} />
+      </AuthGate>
       {updateNotice && (
         <aside className="app-update-notice" role="status" aria-live="polite">
           <div>
             <strong>Nueva actualización de Apollo</strong>
             <span>Versión {updateNotice} disponible.</span>
           </div>
-          <button type="button" onClick={() => { setActiveSection('settings'); setUpdateNotice(null); }}>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('settings');
+              setUpdateNotice(null);
+            }}
+          >
             Ver actualización
           </button>
           <button
@@ -138,6 +172,7 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
     setMicMuted,
     setTtsMuted,
     getSidecarStatus,
+    pcbridgeStatus,
   } = useTauriCommands();
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
@@ -198,6 +233,28 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
     })();
   }, [getSidecarStatus, setSidecarRunning, setConnectionStatus]);
 
+  // El estado del PC Bridge es independiente del chat: un rechazo de
+  // autorización debe verse aunque CloudCore siga online.
+  const [pcBridge, setPcBridge] = useState<PcBridgeStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const next = await pcbridgeStatus();
+        if (active) setPcBridge(next);
+      } catch {
+        if (active) setPcBridge(null);
+      }
+    };
+    void refresh();
+    const interval = setInterval(() => void refresh(), 3_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [pcbridgeStatus]);
+  const pcBridgeView = describePcBridgeStatus(pcBridge);
+
   // El sidecar arrancado NO es una conexion de conversacion: solo abre el
   // microfono. "Online" significa que Cloudcore (el transporte del chat) esta
   // conectado de verdad.
@@ -213,15 +270,23 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
         ? '#ff6a4a'
         : '#6b6963';
 
-  const statusLabel = !isConnected && connectionStatus.status !== 'connecting' && connectionStatus.status !== 'error'
-    ? 'Offline'
-    : connectionStatus.status === 'connecting'
-      ? 'Conectando'
-      : connectionStatus.status === 'error'
-        ? 'Error'
-        : orbState.state === 'idle'
-          ? 'Online'
-          : orbState.state;
+  const baseStatusLabel =
+    !isConnected &&
+    connectionStatus.status !== 'connecting' &&
+    connectionStatus.status !== 'error'
+      ? 'Offline'
+      : connectionStatus.status === 'connecting'
+        ? 'Conectando'
+        : connectionStatus.status === 'error'
+          ? 'Error'
+          : orbState.state === 'idle'
+            ? 'Online'
+            : orbState.state;
+  // Un rechazo del companion no puede quedar oculto detrás de "Online": ese
+  // "Online" describe el chat, no la autorización de esta PC.
+  const statusLabel = pcBridge?.authorization_rejected
+    ? `${baseStatusLabel} · PC no autorizado`
+    : baseStatusLabel;
 
   return (
     <div className="app-root">
@@ -242,14 +307,17 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
                 </span>
                 <span className="app-nav-label">{item.label}</span>
                 {item.id === 'settings' && updateAvailable && (
-                  <span className="app-nav-update-dot" title="Hay una actualización disponible" />
+                  <span
+                    className="app-nav-update-dot"
+                    title="Hay una actualización disponible"
+                  />
                 )}
               </button>
             ))}
           </div>
           <div
             className="app-side-foot"
-            title={`Apollo ${statusLabel}${sidecarRunning ? ' · Sidecar activo' : ''}`}
+            title={`Apollo ${statusLabel}${sidecarRunning ? ' · Sidecar activo' : ''} · PC Bridge: ${pcBridgeView.label}`}
           >
             <span
               className="app-side-dot"
@@ -260,14 +328,30 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
             />
             <span className="app-side-status">{statusLabel}</span>
           </div>
-          <div className="app-window-controls app-sidebar-window-controls" aria-label="Controles de ventana">
+          <div
+            className="app-window-controls app-sidebar-window-controls"
+            aria-label="Controles de ventana"
+          >
             <button
               className="app-win-btn"
               title="Minimizar"
               aria-label="Minimizar"
-              onClick={async () => { try { await getCurrentWindow().minimize(); } catch { /* noop */ } }}
+              onClick={async () => {
+                try {
+                  await getCurrentWindow().minimize();
+                } catch {
+                  /* noop */
+                }
+              }}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" width="15" height="15">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                width="15"
+                height="15"
+              >
                 <path d="M5 12h14" />
               </svg>
             </button>
@@ -275,9 +359,22 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
               className="app-win-btn"
               title="Restaurar o maximizar"
               aria-label="Restaurar o maximizar"
-              onClick={async () => { try { await getCurrentWindow().toggleMaximize(); } catch { /* noop */ } }}
+              onClick={async () => {
+                try {
+                  await getCurrentWindow().toggleMaximize();
+                } catch {
+                  /* noop */
+                }
+              }}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" width="14" height="14">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                width="14"
+                height="14"
+              >
                 <rect x="5" y="5" width="14" height="14" rx="2" />
               </svg>
             </button>
@@ -285,9 +382,22 @@ function Authed({ updateAvailable }: { updateAvailable: boolean }) {
               className="app-win-btn app-win-close"
               title="Cerrar"
               aria-label="Cerrar"
-              onClick={async () => { try { await getCurrentWindow().close(); } catch { /* noop */ } }}
+              onClick={async () => {
+                try {
+                  await getCurrentWindow().close();
+                } catch {
+                  /* noop */
+                }
+              }}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" width="15" height="15">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                width="15"
+                height="15"
+              >
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>

@@ -75,9 +75,12 @@ export function isGeminiTtsQuotaExceededError(error: unknown): boolean {
   return error instanceof GeminiTtsQuotaExceededError;
 }
 
-export function needsThoughtSignatureRetry(result: {
-  readonly toolCallList: readonly { readonly thoughtSignature?: string }[];
-}): boolean {
+export function needsThoughtSignatureRetry<
+  ToolCall extends {
+    readonly thoughtSignature?: string;
+    readonly [key: string]: unknown;
+  },
+>(result: { readonly toolCallList: readonly ToolCall[] }): boolean {
   return (
     result.toolCallList.length > 0 &&
     result.toolCallList.every((toolCall) => toolCall.thoughtSignature === undefined)
@@ -124,7 +127,6 @@ const geminiGenerateContentResponseSchema = z.object({
     })
     .optional(),
 });
-
 
 /**
  * Tokens reales del proveedor; undefined = el proveedor no los reportó

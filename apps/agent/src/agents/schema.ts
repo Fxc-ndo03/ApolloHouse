@@ -15,6 +15,7 @@
 
 import type { MemorySqlExecutor } from '@/memory/store';
 
+import { createTurnAdmissionTableStatement } from '@/usage/turn-admission';
 import { createUsageTableStatement } from '@/usage/usage';
 
 /**
@@ -74,6 +75,9 @@ export const APOLLO_SCHEMA_STATEMENTS: readonly string[] = [
     account_id TEXT
   )`,
   createUsageTableStatement,
+  // Fase de cada turno admitido: sin esta tabla una repeticion de transporte
+  // no se puede distinguir de un turno nuevo.
+  createTurnAdmissionTableStatement,
 ];
 
 /**

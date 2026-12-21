@@ -405,6 +405,12 @@ fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
         "quit" => {
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
+                if let Some(pcbridge) = app_handle.try_state::<PcBridgeManager>() {
+                    pcbridge.stop().await;
+                }
+                if let Some(cloudcore) = app_handle.try_state::<CloudCoreManager>() {
+                    cloudcore.stop().await;
+                }
                 if let Some(sidecar_manager) = app_handle.try_state::<SidecarManager>() {
                     if let Err(error) = sidecar_manager.stop().await {
                         log::warn!("sidecar: no se pudo detener al salir: {error}");

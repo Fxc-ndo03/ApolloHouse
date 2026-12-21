@@ -1,8 +1,10 @@
+export type FetchImplementation = (url: string, init?: RequestInit) => Promise<Response>;
+
 export async function fetchWithTimeout(input: {
   readonly url: string;
   readonly init?: RequestInit;
   readonly timeoutMilliseconds: number;
-  readonly fetchImplementation?: typeof fetch;
+  readonly fetchImplementation?: FetchImplementation;
 }): Promise<Response> {
   const abortController = new AbortController();
   const timeoutHandle = setTimeout(

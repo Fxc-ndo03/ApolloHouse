@@ -10,7 +10,10 @@ const ACCOUNT = 'acc_11111111111111111111111111111111';
 
 function createSqlExecutorFor(database: Database): MemorySqlExecutor {
   return {
-    execute<Row extends MemorySqlRow>(query: string, ...bindValues: unknown[]): readonly Row[] {
+    execute<Row extends MemorySqlRow>(
+      query: string,
+      ...bindValues: unknown[]
+    ): readonly Row[] {
       return database
         .prepare(query)
         .all(...(bindValues as never[])) as unknown as readonly Row[];
@@ -35,7 +38,9 @@ function listColumnNameList(database: Database, tableName: string): readonly str
 describe('initializeApolloSchema', () => {
   it('1. instancia nueva: crea todas las tablas de Apollo junto a las del SDK', () => {
     const database = new Database(':memory:');
-    database.run('CREATE TABLE IF NOT EXISTS cf_agents_state (id TEXT PRIMARY KEY, state TEXT)');
+    database.run(
+      'CREATE TABLE IF NOT EXISTS cf_agents_state (id TEXT PRIMARY KEY, state TEXT)',
+    );
     initializeApolloSchema(createSqlExecutorFor(database));
 
     expect(listTableNameList(database)).toEqual([
@@ -47,6 +52,7 @@ describe('initializeApolloSchema', () => {
       'pending_device_messages',
       'session_prefs',
       'thread_meta',
+      'turn_admissions',
       'usage_events',
     ]);
   });
@@ -120,7 +126,10 @@ describe('initializeApolloSchema', () => {
   it('6. fallo de inicialización: error explícito, nunca lectura vacía', () => {
     const database = new Database(':memory:');
     const failingExecutor: MemorySqlExecutor = {
-      execute<Row extends MemorySqlRow>(query: string, ...bindValues: unknown[]): readonly Row[] {
+      execute<Row extends MemorySqlRow>(
+        query: string,
+        ...bindValues: unknown[]
+      ): readonly Row[] {
         if (query.includes('usage_events')) {
           throw new Error('SQLITE_ERROR: no such table: usage_events');
         }

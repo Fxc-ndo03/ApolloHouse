@@ -7,6 +7,7 @@ import com.apollo.mobile.conversation.ConversationOwner
 import com.apollo.mobile.conversation.ConversationState
 import com.apollo.mobile.transport.DeviceCredential
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -29,7 +30,7 @@ class ConversationWebEventAdapterTest {
         sockets.deliverTo(1, """{"type":"ui_state","state":"idle"}""")
         events.clear()
 
-        assertEquals("turn-10", adapter.send("Hola"))
+        assertEquals("turn-10-1", adapter.send("Hola"))
         sockets.deliverTo(1, """{"type":"ui_state","caption":"Respuesta \"real\"","turnId":"answer-1"}""")
         sockets.deliverTo(1, """{"type":"ui_state","caption":"Respuesta \"real\"","turnId":"answer-1"}""")
 
@@ -66,7 +67,13 @@ class ConversationWebEventAdapterTest {
 
         sockets.deliverTo(1, """{"type":"ui_state","state":"idle"}""")
         assertEquals(ConversationState.ONLINE, owner.state)
-        assertEquals("turn-20", owner.send("sesión confirmada"))
+        assertEquals("turn-20-1", owner.send("sesión confirmada"))
+
+        // Mismo reloj, otro mensaje: el ID no puede repetirse o el segundo
+        // turno se descartaría como duplicado en el servidor.
+        val secondTurnId = owner.send("otro mensaje distinto")
+        assertEquals("turn-20-2", secondTurnId)
+        assertNotEquals("turn-20-1", secondTurnId)
 
         sockets.listenerOf(1).onServerClose(1008, "account_session_rejected")
         assertEquals(ConversationState.DENIED, owner.state)

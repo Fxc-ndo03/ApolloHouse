@@ -16,20 +16,13 @@ import {
   shouldPushDashboardOnWeatherRefresh,
   UNAVAILABLE_WEATHER_CONDITION_LABEL,
 } from '@/agents/dashboard';
+import { LEGACY_ACCOUNT_ID, accountIdFromPathSegment } from '@/accounts/identity';
 import {
-  LEGACY_ACCOUNT_ID,
-  accountIdFromPathSegment,
-} from '@/accounts/identity';
-import {
+  describeTurnQuotaRejection,
   recordUsageEvent,
-} from '@/usage/usage';
-import {
-  evaluateUsageQuota,
-  listUsageTotalsWithinWindow,
   resolveUsagePolicyFromEnvironment,
-  startOfUtcDayMilliseconds,
-  startOfUtcMonthMilliseconds,
 } from '@/usage/usage';
+import { runTurnWithAdmission, resolveTurnRequestId } from '@/usage/turn-admission';
 import {
   createAuthorizedConnectionRegistry,
   type AuthorizedConnectionRegistry,
@@ -63,14 +56,14 @@ import {
   type BroadcastUploadSession,
 } from '@/broadcast/logic';
 import {
-    ACCOUNT_SESSION_CONNECTION_TAG,
-    DEVICE_CONNECTION_TAG,
-    PC_VISUAL_CONNECTION_TAG,
-    ENROLLED_DEVICE_CONNECTION_TAG,
-    hasDeviceConnectionTag,
-    hasEnrolledDeviceConnectionTag,
-    resolveApolloConnectionRole,
-  } from '@/auth/role';
+  ACCOUNT_SESSION_CONNECTION_TAG,
+  DEVICE_CONNECTION_TAG,
+  PC_VISUAL_CONNECTION_TAG,
+  ENROLLED_DEVICE_CONNECTION_TAG,
+  hasDeviceConnectionTag,
+  hasEnrolledDeviceConnectionTag,
+  resolveApolloConnectionRole,
+} from '@/auth/role';
 import { isDeviceSharedSecretValid, readBearerCredentialFromRequest } from '@/auth/token';
 import { isDeviceCredentialShaped } from '@/devices/enrollment';
 import {
@@ -397,7 +390,8 @@ export class Apollo extends Agent<Env, ApolloState> {
   #resolvedAccountId: string | undefined;
   // FASE 2.6: conexiones cuya identidad ya se verificó en onConnect (los tags
   // asíncronos pueden llegar después del primer mensaje).
-  #authorizedConnectionIds: AuthorizedConnectionRegistry = createAuthorizedConnectionRegistry();
+  #authorizedConnectionIds: AuthorizedConnectionRegistry =
+    createAuthorizedConnectionRegistry();
 
   /**
    * Cuenta de esta instancia. Las instancias por cuenta se llaman
@@ -846,63 +840,8 @@ export class Apollo extends Agent<Env, ApolloState> {
     return expectedInstanceId.equals(this.ctx.id);
   }
 
-  /**
-   * FASE 2.7 — chequeo + reserva de cuota en UN SOLO bloque síncrono.
-   *
-   * Todas las operaciones son `storage.sql.exec` síncronas: sin `await` entre
-   * el chequeo y la reserva, JavaScript no puede intercalar otro turno entre
-   * ambos (el input gate del DO sólo se abre en awaits). Así dos turnos
-   * simultáneos de la misma cuenta no pueden pasar el chequeo con la misma
-   * cuota — la carrera detectada en staging con la versión async.
-   *
-   * Devuelve `null` si la cuota fue reservada (turno autorizado), o el límite
-   * excedido sin haber reservado nada.
-   */
-  #checkAndReserveTurnQuota(): string | null {
-    const nowMilliseconds = Date.now();
-    const executor = this.#sqlExecutor();
-    const dailyUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      startOfUtcDayMilliseconds(nowMilliseconds),
-      nowMilliseconds,
-    );
-    const monthlyUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      startOfUtcMonthMilliseconds(nowMilliseconds),
-      nowMilliseconds,
-    );
-    const recentUsage = listUsageTotalsWithinWindow(
-      executor,
-      this.#accountId,
-      nowMilliseconds - 60_000,
-      nowMilliseconds,
-    );
-    const policy = resolveUsagePolicyFromEnvironment(this.env.APOLLO_USAGE_TIER, this.env);
-    const decision = evaluateUsageQuota(
-      policy,
-      dailyUsage,
-      monthlyUsage,
-      recentUsage.requests,
-    );
-    if (!decision.allowed) {
-      return decision.exceededLimit ?? 'quota';
-    }
-    recordUsageEvent(executor, {
-      accountId: this.#accountId,
-      tokens: 0,
-      requests: 1,
-      voiceSeconds: 0,
-      atMilliseconds: nowMilliseconds,
-    });
-    return null;
-  }
-
   /** FASE 2.6 — instrumentación de usage (sólo /api/debug/usage con token interno). */
-  async debugListUsageEvents(
-    accountId: string,
-  ): Promise<
+  async debugListUsageEvents(accountId: string): Promise<
     readonly {
       readonly tokens: number;
       readonly requests: number;
@@ -936,7 +875,9 @@ export class Apollo extends Agent<Env, ApolloState> {
    * AccountRegistry no lo resolvió: se rechaza, nunca se degrada a legacy.
    * `valid` = sesión viva; la cuenta que devuelve es autoridad.
    */
-  async #resolveAccountSession(request: Request): Promise<
+  async #resolveAccountSession(
+    request: Request,
+  ): Promise<
     | { readonly status: 'not_session' }
     | { readonly status: 'invalid' }
     | { readonly status: 'valid'; readonly accountId: string }
@@ -1037,7 +978,10 @@ export class Apollo extends Agent<Env, ApolloState> {
         connectionContext.request,
       );
       if (enrolledResolution !== null) {
-        if (enrolledResolution.status !== 'valid' || enrolledResolution.deviceId === null) {
+        if (
+          enrolledResolution.status !== 'valid' ||
+          enrolledResolution.deviceId === null
+        ) {
           connection.close(1008, 'credential_rejected');
           return;
         }
@@ -1696,7 +1640,11 @@ export class Apollo extends Agent<Env, ApolloState> {
   ): Promise<ConsoleMemoryBrowseResult> {
     const input = consoleAddMemoryInputSchema.parse(rawInput);
     await this.#assertDashboardSecret(input.secret);
-    const memoryRecord = await addMemoryRecord(this.#sqlExecutor(), input.content, this.#accountId);
+    const memoryRecord = await addMemoryRecord(
+      this.#sqlExecutor(),
+      input.content,
+      this.#accountId,
+    );
     await rememberFactInSession(this.session, input.content);
     await enqueueMemoryIndexJob(this.env, {
       memoryId: memoryRecord.id,
@@ -2239,7 +2187,12 @@ export class Apollo extends Agent<Env, ApolloState> {
       ACTIVE_THREAD_LAST_TURN_PREFERENCE_KEY,
       String(nowMilliseconds),
     );
-    recordThreadActivity(sqlExecutor, activeThreadSessionId, nowMilliseconds, this.#accountId);
+    recordThreadActivity(
+      sqlExecutor,
+      activeThreadSessionId,
+      nowMilliseconds,
+      this.#accountId,
+    );
     await this.#scheduleIdleThreadCheck();
   }
 
@@ -2315,7 +2268,12 @@ export class Apollo extends Agent<Env, ApolloState> {
       String(nowMilliseconds),
     );
     await setSessionPreference(sqlExecutor, PREVIOUS_THREAD_SESSION_PREFERENCE_KEY, '');
-    recordThreadActivity(sqlExecutor, resolvedSessionId, nowMilliseconds, this.#accountId);
+    recordThreadActivity(
+      sqlExecutor,
+      resolvedSessionId,
+      nowMilliseconds,
+      this.#accountId,
+    );
     reopenThreadMeta(sqlExecutor, resolvedSessionId, this.#accountId);
     await this.#scheduleIdleThreadCheck();
     return { title: threadInfo.name, summary: threadMeta?.summary ?? null };
@@ -2366,7 +2324,10 @@ export class Apollo extends Agent<Env, ApolloState> {
 
   #findThreadByKeyword(query: string): string | undefined {
     const metaBySessionId = new Map(
-      listThreadMeta(this.#sqlExecutor(), this.#accountId).map((meta) => [meta.sessionId, meta]),
+      listThreadMeta(this.#sqlExecutor(), this.#accountId).map((meta) => [
+        meta.sessionId,
+        meta,
+      ]),
     );
     const candidateList = this.sessionManager
       .list()
@@ -2990,27 +2951,10 @@ export class Apollo extends Agent<Env, ApolloState> {
     const turnReportedUsage = { totalTokens: 0 };
     // FASE 2.2 - cuota evaluada ANTES de gastar en Gemini: sin chequeo previo,
     // un usuario fuera de cuota seguiría generando coste.
-    const turnQuotaExceededLimit = this.#checkAndReserveTurnQuota();
-    if (turnQuotaExceededLimit !== null) {
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          message: 'apollo_turn_quota_blocked',
-          accountId: this.#accountId,
-          limit: turnQuotaExceededLimit,
-        }),
-      );
-      connection.send(
-        encodeServerToDeviceMessage({
-          type: 'error',
-          code: 'quota_exceeded',
-          message: `Límite de uso alcanzado (${turnQuotaExceededLimit})`,
-        }),
-      );
-      return;
-    }
-    // (La reserva ya se hizo dentro de #checkAndReserveTurnQuota, de forma
-    // atómica con el chequeo — no se vuelve a contar aquí.)
+    // El ID del turno es la clave de idempotencia. Se prefiere `request_id`
+    // (escritorio); Android manda `client_turn_id`; si falta, se genera uno
+    // estable con el mismo formato. El accountId no viene del cliente.
+    const requestId = resolveTurnRequestId(turnPart.requestId, turnPart.clientTurnId);
     const deskToolEffects = createDeskToolEffects({
       sqlExecutor: this.#sqlExecutor(),
       environment: this.env,
@@ -3096,7 +3040,7 @@ export class Apollo extends Agent<Env, ApolloState> {
       },
     });
 
-    try {
+    const runInference = async (): Promise<number> => {
       await executeApolloTurn(
         connection,
         {
@@ -3123,7 +3067,10 @@ export class Apollo extends Agent<Env, ApolloState> {
           loadToolDefinitionMap: () => this.#buildTurnToolDefinitionMap(deskToolEffects),
           // BLOCK 6: el runtime no habla con PcBridge para elegir device;
           // pregunta al registry que vive ahí y recibe sólo un target.
-          resolveCapabilityTarget: buildCapabilityTargetResolver(this.env, this.#accountId),
+          resolveCapabilityTarget: buildCapabilityTargetResolver(
+            this.env,
+            this.#accountId,
+          ),
           // BLOCK 11 §11/§13: una sola llamada al MobileBridge por turno LLM
           // para saber qué devices hay. El runtime decide si filtra el catálogo
           // y si agrega el contexto cross-device.
@@ -3148,20 +3095,88 @@ export class Apollo extends Agent<Env, ApolloState> {
           },
           pcVisualConnection: [...this.getConnections(PC_VISUAL_CONNECTION_TAG)][0],
         },
-        turnPart,
+        {
+          text: turnPart.text,
+          audioBuffer: turnPart.audioBuffer,
+          confirmOk: turnPart.confirmOk,
+          pendingConfirmation: turnPart.pendingConfirmation,
+          ttsConfig: turnPart.ttsConfig,
+          // El runtime usa snake_case: sin este mapeo los IDs se perdian y
+          // todos los turnos llegaban como 'unknown'/'none'.
+          request_id: requestId,
+          client_turn_id: turnPart.clientTurnId,
+          generation: turnPart.generation,
+        },
       );
-      if (turnReportedUsage.totalTokens > 0) {
-        // FASE 2.4: tokens reales reportados por Gemini; el request ya se
-        // reservó antes del turno (anti-carrera). Sin reporte, no se inventa.
+      return turnReportedUsage.totalTokens;
+    };
+
+    try {
+      const turnResult = await runTurnWithAdmission(
+        this.#sqlExecutor(),
+        {
+          accountId: this.#accountId,
+          requestId,
+          policy: resolveUsagePolicyFromEnvironment(this.env.APOLLO_USAGE_TIER, this.env),
+          now: Date.now(),
+        },
+        runInference,
+      );
+
+      if (turnResult.status === 'rejected') {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            message: 'apollo_turn_quota_blocked',
+            accountId: this.#accountId,
+            limit: turnResult.limit,
+            retryAfterMs: turnResult.retryAfterMs ?? null,
+          }),
+        );
+        connection.send(
+          encodeServerToDeviceMessage({
+            type: 'error',
+            code: 'quota_exceeded',
+            message: describeTurnQuotaRejection(turnResult),
+            ...(turnResult.retryAfterMs !== undefined
+              ? { retry_after_ms: turnResult.retryAfterMs }
+              : {}),
+          }),
+        );
+        return;
+      }
+
+      if (turnResult.status === 'duplicate') {
+        // No se conserva la respuesta original: una repeticion del mismo ID
+        // recibe un error explicito y NO vuelve a inferir ni a consumir cuota.
+        connection.send(
+          encodeServerToDeviceMessage({
+            type: 'error',
+            code:
+              turnResult.phase === 'in_progress'
+                ? 'turn_in_progress'
+                : 'turn_already_processed',
+            message:
+              turnResult.phase === 'in_progress'
+                ? 'Ese turno todavía está en curso; no se repite la inferencia.'
+                : 'Ese turno ya fue admitido; no se repite la inferencia.',
+          }),
+        );
+        return;
+      }
+
+      if (turnResult.value > 0) {
+        // FASE 2.4: tokens reales reportados por Gemini. El request ya se
+        // reservó antes del turno; aca solo se agrega el consumo de tokens.
         recordUsageEvent(this.#sqlExecutor(), {
           accountId: this.#accountId,
-          tokens: turnReportedUsage.totalTokens,
+          tokens: turnResult.value,
           requests: 0,
           voiceSeconds: 0,
           atMilliseconds: Date.now(),
         });
       }
-} catch (error) {
+    } catch (error) {
       // FASE 2.8 — el request ya se reservó antes del turno (reserva atómica),
       // así que un fallo NO vuelve a contarse: hacerlo cobraba dos veces el mismo
       // intento. Verificado en staging: el turno fallido dejaba 2 filas.
@@ -3259,7 +3274,11 @@ export async function authorizeApolloConnection(
   environment: Env,
 ): Promise<Response | undefined> {
   const requestUrl = new URL(request.url);
-  const connectionRole = await resolveApolloConnectionRole(requestUrl, environment, request);
+  const connectionRole = await resolveApolloConnectionRole(
+    requestUrl,
+    environment,
+    request,
+  );
   if (connectionRole !== null) {
     return undefined;
   }

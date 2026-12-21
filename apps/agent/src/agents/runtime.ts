@@ -46,6 +46,7 @@ import type {
 import { runDeskTurn, type TurnInput, type VoiceAdapters } from '@/turn/run';
 import { TTS_PCM_CHANNEL_COUNT, TTS_PCM_SAMPLE_RATE_HZ } from '@/voice/elevenlabs';
 import { handleGeminiLiveTurn, isGeminiLiveAvailable } from '@/voice/geminiLive';
+import { clearLiveSetupFailure, recordLiveSetupFailure } from '@/voice/provider';
 import { routeDeterministic, type RouterOutcome } from '@/voice/router';
 import { chatWithWorkersAi } from '@/voice/workersai';
 import {
